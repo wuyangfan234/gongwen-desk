@@ -1,0 +1,26 @@
+# 核实清单（一轮一个文件，submit_review 写入）
+# issues[].status: open 待核定 | resolved 已核定 | waived 不再核定
+round: 1
+by: { role: verify, agent: ekko-agent, provider: example, model: example-model }
+issues:
+  - id: r1
+    para: 3
+    quote: "同比增长 12.5%"
+    problem: 增幅只见于网络报道，未找到主办方口径
+    suggestion: 以主办方年度总结为准，或删去增幅
+    source_ref: s4
+    status: open
+  - id: r2
+    para: 9
+    quote: "联票价格按单票 85% 执行"
+    problem: 折扣比例来自范文，未经本项目确认
+    suggestion: 请票务部门确认折扣比例
+    source_ref: s5
+    status: open
+  - id: r3
+    para: 3
+    quote: "观展人次 118 万"
+    problem: 与数据表核对一致
+    suggestion: ""
+    source_ref: s1
+    status: resolved

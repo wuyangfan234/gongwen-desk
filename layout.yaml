@@ -1,0 +1,163 @@
+# 公文写作台 · 统一公文版式（全局一份）
+# 依据：docs/写作工作台-设计文档.md 第 8.4 节初始值。
+# 排版只由本文件 + scripts/export/md2docx.py 决定，不经模型；同稿同配置出件逐字节一致。
+#
+# 单位约定：长度一律毫米（*_mm），字号一律磅（*_pt），行距固定值用磅。
+# 字号对照：初号 42、小初 36、一号 26、小一 24、二号 22、小二 18、三号 16、小三 15、四号 14、小四 12、五号 10.5。
+#
+# Markdown 与版式元素的对应：
+#   #    → title     文件标题（全文只取第一个 #）
+#   ##   → heading1  一级标题
+#   ###  → heading2  二级标题
+#   #### → heading3  三级标题
+#   普通段落 / 列表 / 表格 / 图片 → body / list / table / image
+
+version: 1
+
+page:
+  size: A4
+  width_mm: 210
+  height_mm: 297
+  margin_mm:
+    top: 37
+    bottom: 35
+    left: 28
+    right: 26
+
+# 英文和数字统一字体（写入每个样式的 w:ascii / w:hAnsi）
+latin_font: Times New Roman
+
+# 主题字体（#40）：写进 word/theme/theme1.xml 的 a:majorFont / a:minorFont。
+# 没写显式字体的文字会落回主题字体；python-docx 模板原是 Calibri/Cambria + 宋体，这里改成公文字体。
+# 省略时：east_asia 取 body.font，latin 取 latin_font。
+theme_font:
+  east_asia: 仿宋_GB2312
+  latin: Times New Roman
+
+title:
+  font: 方正小标宋简体
+  size_pt: 22          # 二号
+  bold: false
+  align: center
+  blank_line_after: true   # 标题后空一行（空段落，正文样式）
+  line_spacing_pt: 28.9    # 与正文同一网格，固定值
+
+body:
+  font: 仿宋_GB2312
+  size_pt: 16          # 三号
+  bold: false
+  align: justify
+  first_line_indent_chars: 2
+  line_spacing_pt: 28.9   # 固定值
+  space_before_pt: 0
+  space_after_pt: 0
+  # #40：正文（含列表、表格内容、表标题、表注、主送、落款）里 Markdown 的 **粗体** 出件时降为普通字重。
+  # 公文正文不加粗；标题层级的粗细只由 title / heading1-3 的 bold 决定（标题里的 ** 一律不生效）。
+  # 改 false 保留 Markdown 的粗体（表头加粗仍按 table.header_bold）。省略时 true。
+  strip_bold: true
+
+heading1:
+  font: 黑体
+  size_pt: 16
+  bold: false
+  align: left
+  first_line_indent_chars: 0   # 标题不缩进
+  # #40：Word / WPS 在显示编辑标记时，给带「与下段同页」的段落左侧画一个不打印的小黑方块——
+  # 用户看到的「标题有黑点」就是它（模板原样的 stylesWithEffects 里标题还带 keepLines）。
+  # 默认关；改 true 防止标题孤悬页末，代价是编辑视图里标题左侧会出现该标记。heading2/3 同。
+  keep_with_next: false
+
+heading2:
+  font: 楷体_GB2312
+  size_pt: 16
+  bold: false
+  align: left
+  first_line_indent_chars: 0
+  keep_with_next: false
+
+heading3:
+  font: 仿宋_GB2312
+  size_pt: 16
+  bold: true
+  align: left
+  first_line_indent_chars: 0
+  keep_with_next: false
+
+# 主送机关（#40）：标题下第一段以全角冒号「：」结尾且不超过 40 字时识别为主送机关，顶格、不缩进。
+addressee:
+  font: 仿宋_GB2312
+  size_pt: 16
+
+# 落款（#40）：文末「发文机关署名 + 成文日期」（或只有成文日期）识别为落款：
+# 右对齐、右空四字（w:ind right）、单倍行距。成文日期认「2026年12月3日」「二〇二六年十二月三日」两种写法。
+signature:
+  font: 仿宋_GB2312
+  size_pt: 16
+  right_indent_chars: 4
+
+# 有序 / 无序列表：正文字体字号，左缩进 indent_chars 个字、不做首行缩进；有序列表保留稿件原序号文字。
+# bullet（#40）：无序列表不再用 Word 项目符号「•」（公文不用）。none = 只缩进不加符号；dot = 行首加「·」。省略时 none。
+list:
+  indent_chars: 2
+  bullet: none
+
+# 表格：正文字体，四号，单倍行距，表头加粗；表格样式 Table Grid（0.5 磅单实线）
+# #40：表宽撑满版心（tblW = 页宽 − 左右页边距，单位 dxa，固定布局）；列宽按各列最长内容加权分配，
+# 每列不少于 min_col_twips；表头行跨页重复（tblHeader），每行不跨页断开（cantSplit）；
+# 某列最长单元格 ≥ long_text_chars 字时该列左对齐，否则居中；表头按 header_align。
+table:
+  font: 仿宋_GB2312
+  size_pt: 14
+  header_bold: true
+  style: Table Grid
+  header_align: center
+  long_text_chars: 20
+  min_col_twips: 800
+  cell_margin_twips: { top: 28, bottom: 28, left: 108, right: 108 }
+  # 表标题：紧贴表格上方、以「表1」「表 1」「附表」开头且不超过 80 字的整段。居中、不缩进、与表格同页（keepNext）
+  caption_font: 仿宋_GB2312
+  caption_size_pt: 12     # 小四
+  # 表注：表格下方以「注：」「注1：」「说明：」开头的段。左对齐、不缩进、单倍行距
+  note_font: 仿宋_GB2312
+  note_size_pt: 10.5      # 五号
+
+# 图片：单独成段居中，单倍行距（固定行距会裁掉图片），宽度不超过版心
+image:
+  align: center
+  max_width_ratio: 1.0
+
+footer:
+  page_number: true
+  align: center
+  font: 宋体
+  size_pt: 14          # 四号
+  # 页码文字样式，{PAGE} 处插入 PAGE 域。#41 起只写数字，不加左右一字线（用户指定，第 1 页显示「1」）。
+  format: "{PAGE}"
+  # odd_even（#40）：true = 国标单页码居右空一字、双页码居左空一字（写 w:evenAndOddHeaders + 偶数页页脚），
+  # 此时忽略 align；false = 全部按 align。省略时 false。
+  odd_even: false
+
+# 预览字体映射（#40）：只在 md2docx.py --preview-fonts 时用，把本机没装的公文字体换成本机有的字体，
+# 方便在本机看效果；正式件不加该参数，docx 里写的仍是上面的官方字体名。映射目标本机也没有时不换并告警。
+# #58 起值可写成候选列表（按顺序取第一个本机已装的）：依次是 macOS、Windows、Linux 常见的字体族名；
+# 只写一个字体名的旧写法照样有效。导出 Word 时缺字体的告警里也按这张表提示「本机预览可用哪个替代」。
+font_fallback:
+  方正小标宋简体: [Songti SC, STSong, SimSun, 宋体, Noto Serif CJK SC, Source Han Serif SC, AR PL UMing CN]
+  仿宋_GB2312: [STFangsong, FangSong, 仿宋, Noto Serif CJK SC, Source Han Serif SC, AR PL UMing CN]
+  黑体: [Heiti SC, STHeiti, SimHei, Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC, WenQuanYi Zen Hei]
+  楷体_GB2312: [Kaiti SC, STKaiti, KaiTi, 楷体, AR PL UKai CN, Noto Serif CJK SC]
+  宋体: [Songti SC, STSong, SimSun, Noto Serif CJK SC, Source Han Serif SC, AR PL UMing CN]
+
+# 出件文档属性固定值，保证可重复（不写入当前时间）
+document:
+  created: "2000-01-01T00:00:00Z"
+  author: 公文写作台
+
+# 按文体覆盖：key 为文体预设名（presets/<name>），值与上方结构相同，只写要改的字段，深合并。
+# 出件时 --preset <name> 生效；不写 --preset 则只用上方全局版式。
+overrides:
+  hetong: {}        # 合同协议，第 14 节待定，暂按同一套
+  # 示例（不生效，仅演示写法）：
+  # zhoubao:
+  #   body: { line_spacing_pt: 28 }
+  #   page: { margin_mm: { top: 30 } }

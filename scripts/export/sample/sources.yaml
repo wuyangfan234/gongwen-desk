@@ -1,0 +1,31 @@
+# 稿件级来源清单（设计文档 3.4）
+- id: s1
+  source: local
+  ref: 历届数据表.xlsx#第2表
+  quote: "观展人次 118 万"
+  used_in: [3, 13]
+  layer: fact
+- id: s2
+  source: zzk
+  ref: 知识库/文化节/2024 总结报告.docx#第1节
+  quote: "参展企业 286 家"
+  used_in: [3]
+  layer: fact
+- id: s3
+  source: doc
+  ref: 联动合作意向书（草案）.docx
+  quote: "合作期限暂定 2025 年至 2027 年"
+  used_in: [5]
+  layer: summary
+- id: s4
+  source: web
+  ref: https://example.org/news/2024-festival
+  quote: "同比增长 12.5%"
+  used_in: [3]
+  layer: fact
+- id: s5
+  source: sample
+  ref: presets/bao-gao/samples/2025-联票机制汇报.md
+  quote: ""
+  used_in: [9]
+  layer: proposal

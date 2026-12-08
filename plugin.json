@@ -1,0 +1,253 @@
+{
+  "id": "gongwen-desk",
+  "name": "公文写作台",
+  "version": "0.10.0",
+  "apiVersion": 1,
+  "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+  "repository": "https://github.com/wuyangfan234/gongwen-desk",
+  "license": "MIT",
+  "i18n": {
+    "en": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "zh": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "zh-TW": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "ja": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "ko": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "fr": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "es": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "de": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "pt": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "ru": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "ar": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    },
+    "tr": {
+      "name": "公文写作台",
+      "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
+      "views": {
+        "desk": "写作工作台",
+        "settings": "写作工作台设置"
+      },
+      "navigation": {
+        "main": {
+          "desk": "写作工作台"
+        },
+        "settings": {
+          "settings": "写作工作台设置"
+        }
+      }
+    }
+  },
+  "server": "dist/server.mjs",
+  "client": "dist/client.mjs",
+  "permissions": [
+    "api.read",
+    "api.write",
+    "tools",
+    "ui"
+  ],
+  "mcp": {
+    "name": "gongwen-desk"
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "draftsRoot": {
+        "type": "string",
+        "title": "稿件仓库根目录",
+        "description": "绝对路径，可用 ~ 开头；留空为 ~/Documents/gongwen-desk-drafts。首次使用自动 git init。"
+      }
+    },
+    "additionalProperties": false
+  },
+  "views": [
+    {
+      "id": "desk",
+      "title": "写作工作台",
+      "slot": "page"
+    },
+    {
+      "id": "settings",
+      "title": "写作工作台设置",
+      "slot": "settings"
+    }
+  ],
+  "navigation": {
+    "main": [
+      {
+        "viewId": "desk",
+        "icon": "book",
+        "title": "写作工作台"
+      }
+    ],
+    "settings": [
+      {
+        "viewId": "settings",
+        "icon": "settings",
+        "title": "写作工作台设置"
+      }
+    ]
+  }
+}

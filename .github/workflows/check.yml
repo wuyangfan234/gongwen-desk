@@ -1,0 +1,62 @@
+name: 检查
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          python -m pip install --disable-pip-version-check python-docx pyyaml
+
+      - name: 构建
+        run: npm run build
+
+      - name: 构建产物与仓库一致
+        run: git diff --exit-code -- dist/
+
+      - name: 插件 harness 检查
+        run: npm run harness:check
+
+      - name: 公开包检查
+        run: npm run public:check
+
+      - name: 单元测试
+        run: npm test
+
+      - name: 出件脚本测试
+        run: python -m unittest discover -s tests/export
+
+      - name: 服务端 bundle 自包含
+        run: |
+          dir="$(mktemp -d)"
+          cp dist/server.mjs "$dir/server.mjs"
+          (cd "$dir" && node --input-type=module -e "const m = await import('./server.mjs'); if (typeof m.apply !== 'function') { console.error('dist/server.mjs 没有导出 apply'); process.exit(1) } console.log('dist/server.mjs 脱离 node_modules 可加载')")
+
+      - name: 空白检查
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- . ':!*.png' ':!package-lock.json' ':!dist/*' ':!THIRD-PARTY-NOTICES.md'

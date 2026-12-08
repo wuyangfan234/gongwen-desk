@@ -1,0 +1,25 @@
+{
+  "name": "studio-plugin-gongwen-desk",
+  "version": "0.10.0",
+  "type": "module",
+  "description": "公文写作台：Markdown 正文从起稿到定稿的工作台（Hermes Web UI 插件）",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wuyangfan234/gongwen-desk.git"
+  },
+  "scripts": {
+    "dev": "hermes-web-ui plugins dev .",
+    "build": "node scripts/build.mjs",
+    "harness:check": "node scripts/plugin-harness.mjs check",
+    "test": "node --test tests/*.test.mjs",
+    "public:check": "node scripts/pack-public.mjs --check",
+    "prepack": "npm run harness:check && npm test && npm run build --if-present && npm run harness:check"
+  },
+  "devDependencies": {
+    "@ekko-studio/plugin-sdk": "file:./sdk",
+    "@milkdown/crepe": "7.23.1",
+    "esbuild": "^0.25.0",
+    "yaml": "^2.6.0"
+  }
+}

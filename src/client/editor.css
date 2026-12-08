@@ -1,0 +1,12 @@
+/* Milkdown sheets for the features the paper enables. scripts/build.mjs bundles this file
+   (resolving every nested @import, including the ProseMirror package sheets) and hands the
+   result to the client as the virtual module "virtual:editor-css". */
+@import '@milkdown/crepe/theme/common/prosemirror.css';
+@import '@milkdown/crepe/theme/common/reset.css';
+@import '@milkdown/crepe/theme/common/cursor.css';
+@import '@milkdown/crepe/theme/common/link-tooltip.css';
+@import '@milkdown/crepe/theme/common/list-item.css';
+@import '@milkdown/crepe/theme/common/placeholder.css';
+@import '@milkdown/crepe/theme/common/toolbar.css';
+@import '@milkdown/crepe/theme/common/table.css';
+@import '@milkdown/crepe/theme/frame.css';
