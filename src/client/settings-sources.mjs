@@ -7,7 +7,8 @@
 // 通用 REST 才展开方法、请求头、Body 模板与结果路径。保存前页面先挡一遍（rowsProblems），服务端还会再校验。
 // 纯函数（rowsFromList / moveRow / addSource / rowsForSave / tokenChanges / rowsProblems / entryLabel …）单测直接调，mountSources 只做接线。
 import { saveError } from './settings-roles.mjs'
-import { DEFAULT_EXCLUDE, DEFAULT_INCLUDE, COMMON_DOC_INCLUDES, HTTP_PROVIDERS, HTTP_PROVIDER_LABEL, HTTP_CUSTOM_DEFAULTS, HTTP_METHODS, SENSITIVE_HEADERS } from '../server/sources-core.mjs'
+import { fill } from './ui/dom.mjs'
+import { DEFAULT_EXCLUDE, DEFAULT_INCLUDE, COMMON_DOC_INCLUDES, HTTP_PROVIDERS, HTTP_PROVIDER_LABEL, HTTP_CUSTOM_DEFAULTS, HTTP_METHODS, SENSITIVE_HEADERS, LIMITS } from '../server/sources-core.mjs'
 
 export const TYPE_LABEL = { 'folder-of-doc': '本稿资料', fts: '本地文件库', mcp: 'MCP 数据源', 'http-kb': 'HTTP 知识库', 'preset-samples': '范文', 'host-tool': '联网' }
 const RECORD_LABEL = { doc: '本稿', local: '本地', zzk: '知识库', http: 'HTTP 知识库', sample: '范文', web: '联网' }
@@ -47,6 +48,89 @@ const DATASET_HINT = {
   ragflow: 'RAGFlow 知识库 ID（dataset_ids），多个用逗号分隔',
   fastgpt: 'FastGPT 知识库 ID（datasetId），多个用逗号分隔',
   custom: '可不填；填了可在 Body 模板里用 {{dataset_id}} / {{dataset_ids}}',
+}
+/** #65 各平台参数获取指引（全部纯中文简体，不含个人地址或密钥）。 */
+export const SOURCE_PARAM_GUIDE = {
+  dify: [
+    '服务地址：进入 Dify「知识库 → API 访问」复制基地址（云端为 https://api.dify.ai/v1，自部署为 http://<主机>/v1）。',
+    '知识库 ID：打开目标知识库，浏览器地址栏 /datasets/<ID>/… 中的中间那段即为知识库 ID。',
+    'API Key：在知识库左侧「API 访问 → API 密钥」创建，注意需使用数据集密钥而非应用（App）密钥。',
+  ],
+  ragflow: [
+    '服务地址：填写 RAGFlow 后端访问地址（常见端口 9380，如 http://<主机>:9380），无需手加 /api/v1。',
+    '知识库 ID：打开目标知识库页面，从地址栏 id=<ID> 参数复制，多个用逗号分隔。',
+    'API Key：点击右上角头像进入「API → RAGFlow API Key」生成并粘贴。',
+  ],
+  fastgpt: [
+    '服务地址：云端填写 https://api.fastgpt.in/api，自部署填写 http://<主机>:3000/api。',
+    '知识库 ID：打开目标知识库，在地址栏 datasetId=<ID> 中复制，多个用逗号分隔。',
+    'API Key：在工作区或账号设置的「API 密钥」页面新建具备知识库读取权限的密钥。',
+  ],
+  custom: [
+    '服务地址：填写检索接口完整 http(s) 地址，GET 接口可在地址中使用 {{query}} 占位。',
+    '鉴权请求头：密钥只填在下方「API Key」输入框，请求头中用 {{api_key}} 占位（如 X-API-Key: {{api_key}}），留空默认带 Bearer 头。',
+    '结果映射：result_path 指向结果数组（如 data.records），再对应填写标题、正文与分数字段路径。',
+  ],
+  'mcp-weknora': [
+    '端点地址：在 WeKnora 后台「MCP 服务管理」复制对应端点的 Streamable HTTP 地址（形如 https://<主机>/mcp/<端点 ID>）。',
+    '令牌：在同一页面复制或生成只读 Bearer 令牌；无需手写「Bearer 」前缀。',
+  ],
+  'mcp-generic': [
+    '端点地址：从提供方文档复制 MCP over HTTP / Streamable HTTP 端点 URL。',
+    '令牌与绑定：若服务需要鉴权请粘贴令牌（无需加 Bearer 前缀），再点「探测工具」自动识别可绑定的只读检索工具与参数名。',
+  ],
+}
+/** #65 前端兜底脱敏：替换刚输入尚未保存的密钥原文以及常见 Bearer / sk- 令牌片段，防止错误框泄露。 */
+export function redactSecret(text, secrets = []) {
+  let s = String(text ?? '')
+  const list = Array.isArray(secrets) ? secrets : [secrets]
+  for (const raw of list) {
+    const k = String(raw || '').trim()
+    if (k.length >= 3) s = s.split(k).join('***')
+  }
+  return s.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1***')
+    .replace(/\b(sk|dataset|app|ragflow|fastgpt)-[A-Za-z0-9_-]{6,}/gi, '$1-***')
+}
+/** #65 将常见鉴权 / 地址 / 限流 / 跳转 / 网络 / 协议报错转成中文排查建议（不泄露密钥）。 */
+export function troubleshootHint(message, { type = '', provider = '', mcpPreset = '', secrets = [] } = {}) {
+  const s = redactSecret(message, secrets)
+  if (!s) return ''
+  if (/\b401\b/.test(s)) {
+    return provider === 'dify'
+      ? '排查建议：请核对是否粘贴了完整且未过期的 Dify「数据集」API 密钥（不是应用密钥），且不要多带 Bearer 前缀。'
+      : '排查建议：请核对 API Key / 令牌是否粘贴完整、未过期，且不要多带 Bearer 前缀。'
+  }
+  if (/\b403\b/.test(s)) return '排查建议：密钥已识别但无权访问目标知识库或接口，请在对应平台确认该密钥具备读取权限。'
+  if (/\b404\b/.test(s)) {
+    if (type === 'mcp') return '排查建议：请核对 MCP 端点完整路径（常见为 …/mcp 或 …/mcp/<端点 ID>），确认未填成网页后台地址。'
+    if (provider === 'dify') return '排查建议：请核对服务地址是否包含 /v1，以及知识库 ID 是否与地址栏 /datasets/<ID> 一致。'
+    if (provider === 'ragflow') return '排查建议：请核对服务地址与端口（常见 9380，勿重复拼路径）以及知识库 ID 是否正确。'
+    if (provider === 'fastgpt') return '排查建议：请核对服务地址（如 …/api）以及 datasetId 是否存在。'
+    return '排查建议：请核对服务地址路径与知识库 ID 是否拼写正确。'
+  }
+  if (/\b429\b/.test(s)) return '排查建议：请求触发对方限流或配额限制，请稍等片刻再试。'
+  if (/\b30[1278]\b|跳转/.test(s)) return '排查建议：为防止密钥被转发到其他主机，插件不跟随跳转；请把地址改成跳转后的最终地址（常见为 http 改 https）。'
+  if (/\b50[0234]\b/.test(s)) return '排查建议：目标知识库服务端异常或正在重启，请稍后重试并检查对方服务日志。'
+  if (/超时|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|没有响应/i.test(s)) return '排查建议：请检查本机网络与代理设置、目标主机防火墙放行情况，或确认对方服务未处于高负载。'
+  if (/ECONNREFUSED|连接被拒绝/i.test(s)) return '排查建议：目标端口未监听或服务未启动，请确认知识库服务已运行且端口号正确。'
+  if (/ENOTFOUND|域名解析失败/i.test(s)) return '排查建议：无法解析该域名，请检查拼写以及内网 DNS / VPN 连接状态。'
+  if (/证书|CERT_|SELF_SIGNED/i.test(s)) return '排查建议：HTTPS 证书过期或为自签名证书，请核对系统证书信任设置或改用受信任地址。'
+  if (/不是 JSON|不是 MCP 响应/.test(s)) {
+    return type === 'mcp' || mcpPreset
+      ? '排查建议：返回内容不是 MCP 协议响应，可能填成了网页控制台地址；请对照上方「参数去哪找？」核对。'
+      : '排查建议：返回内容不是 JSON，可能填成了网页控制台地址而非检索接口；请对照上方「参数去哪找？」核对。'
+  }
+  return ''
+}
+/** #65 往本地文件库根目录列表追加浏览选中的路径（去空、去尾斜杠判重、检查上限）。 */
+export function appendRoot(roots, picked, max = LIMITS.roots) {
+  const clean = String(picked || '').trim()
+  if (!clean) return { roots: roots || [], error: '未选择有效文件夹' }
+  const existing = (roots || []).map(s => String(s || '').trim()).filter(Boolean)
+  const norm = p => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p)
+  if (existing.some(r => norm(r) === norm(clean))) return { roots: existing, duplicate: true, wasEmpty: false }
+  if (existing.length >= max) return { roots: existing, error: `最多添加 ${max} 个根目录，请先删掉不再使用的路径` }
+  return { roots: [...existing, clean], duplicate: false, wasEmpty: existing.length === 0 }
 }
 
 /** source.list 的条目 → 页面编辑用的行（深拷贝；token 输入框另存，永远从空开始）。 */
@@ -245,13 +329,26 @@ export async function mountSources(box, ctx, { h, errText }) {
   try { data = await ctx.rpc.call('source.list') } catch (e) { box.lastChild.textContent = `读取失败：${errText(e)}`; return }
   let rows = rowsFromList(data.sources)
   let dirty = false
-  const results = new Map() // 行 ID → {kind, text, hits}
-  const disc = new WeakMap() // #60 行 → 通用 MCP 探测结果 {kind, text, tools, suggested, hint}
+  let saving = false
+  const results = new Map() // 行 ID → {kind, text, tip?, hits?}
+  const disc = new WeakMap() // #60 行 → 通用 MCP 探测结果 {kind, text, tip?, tools, suggested, hint}
   const timers = new Set()
+  const actionBtns = [] // #65 输入变动时原地切换「测试 / 保存并测试」标签，避免重绘打断光标焦点
+  let browser = null // #65 { row, path, display_path, parent, doc_count, doc_capped, entries, total_dirs, truncated, shortcuts, loading, error }
+  let browseSeq = 0
   const list = h('div', { class: 'gd-src-list', 'data-role': 'sources-list' })
+  const browserHost = h('div', { 'data-role': 'dir-browser-host', style: 'display:none' })
   const msg = h('div', { class: 'gd-roles-msg', role: 'status', 'data-role': 'sources-msg' })
   const show = (kind, text) => { msg.className = `gd-roles-msg ${kind}`; msg.textContent = text }
-  const touch = () => { dirty = true; show('', '有未保存的修改') }
+  const syncActionLabels = () => {
+    for (const a of actionBtns) {
+      const needSave = Boolean(dirty || a.row.fresh)
+      a.btn.textContent = needSave ? a.dirtyLabel : a.cleanLabel
+      a.btn.title = needSave ? a.dirtyTitle : a.cleanTitle
+    }
+  }
+  const touch = () => { dirty = true; syncActionLabels(); show('', '有未保存的修改') }
+  const rowSecrets = row => [row?.token, ...rows.map(r => r.token)].filter(Boolean)
   const input = (row, key, attrs = {}) => h('input', { class: 'gd-input', value: row[key] ?? '', ...attrs, oninput: e => { row[key] = e.target.value; touch() } })
   const field = (k, ...kids) => h('div', { class: 'gd-src-field' }, h('span', { class: 'gd-src-k', text: k }), ...kids)
   const textarea = (attrs, value, oninput) => { const t = h('textarea', { class: 'gd-textarea gd-src-roots', ...attrs, oninput }); t.value = value; return t }
@@ -263,8 +360,16 @@ export async function mountSources(box, ctx, { h, errText }) {
     if (!r) return null
     return h('div', { class: `gd-src-result ${r.kind}`, 'data-role': 'source-result', 'data-source': row.id },
       h('div', { class: 'gd-src-result-msg', text: r.text }),
+      r.tip ? h('div', { class: 'gd-src-tip', 'data-role': 'source-tip', text: r.tip }) : null,
       ...(r.hits || []).map(e => h('div', { class: 'gd-src-hit', 'data-kind': entryKind(e) }, h('span', { class: `gd-src-tag ${entryKind(e)}`, text: entryLabel(e) }), h('span', { text: e.quote }),
         excludeTarget(e) ? h('button', { type: 'button', class: 'gd-link gd-src-ex', 'data-act': 'source-exclude-hit', title: '加一条排除规则：以后起草、测试都不再从这个文件取', onclick: () => excludeHit(row, e) }, '不再从这个文件取') : null)))
+  }
+  function paramGuide(key) {
+    const items = SOURCE_PARAM_GUIDE[key]
+    if (!items?.length) return null
+    return h('details', { class: 'gd-src-guide', 'data-role': 'param-guide', 'data-guide': key },
+      h('summary', { text: '参数去哪找？' }),
+      h('ul', {}, ...items.map(text => h('li', { text }))))
   }
   function card(row, i) {
     const head = h('div', { class: 'gd-row gd-src-head' },
@@ -284,23 +389,33 @@ export async function mountSources(box, ctx, { h, errText }) {
     if (row.type === 'fts') body.push(...ftsFields(row))
     if (row.type === 'mcp') body.push(...mcpBody(row))
     if (row.type === 'http-kb') body.push(...httpBody(row))
-    if (['fts', 'mcp', 'http-kb'].includes(row.type) && !row.fresh) {
+    if (['fts', 'mcp', 'http-kb'].includes(row.type)) {
+      const needSave = Boolean(row.fresh || dirty)
       const q = h('input', { class: 'gd-input', 'data-field': 'test-q', 'aria-label': `${row.name} 测试检索词`, value: row.testQ || (row.type === 'fts' ? '工作' : '工作 总结'), style: 'width:160px', oninput: e => { row.testQ = e.target.value } })
-      body.push(h('div', { class: 'gd-row gd-src-actions' }, q,
-        h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-test', onclick: () => test(row) }, '测试'),
-        row.type === 'fts' ? h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-reindex', disabled: Boolean(row.index?.running) || !row.index, onclick: () => reindex(row) }, '重建索引') : null))
-    } else if (row.fresh && ['fts', 'mcp', 'http-kb'].includes(row.type)) body.push(h('div', { class: 'gd-hint', 'data-role': 'source-fresh', text: '新加的数据源：填好后点下面的「保存数据源」，保存后才能「测试」。' }))
+      const testBtn = h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-test', title: needSave ? '会先保存当前页面全部数据源的修改，再执行测试' : '测试此数据源检索', onclick: () => test(row) }, needSave ? '保存并测试' : '测试')
+      actionBtns.push({ row, btn: testBtn, cleanLabel: '测试', dirtyLabel: '保存并测试', cleanTitle: '测试此数据源检索', dirtyTitle: '会先保存当前页面全部数据源的修改，再执行测试' })
+      let reBtn = null
+      if (row.type === 'fts') {
+        const noDataDir = data.data_dir === false || (!row.fresh && !row.index)
+        reBtn = h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-reindex', title: needSave ? '会先保存当前页面全部数据源的修改，再重建此库索引' : '重建此本地文件库索引', disabled: Boolean(row.index?.running) || noDataDir, onclick: () => reindex(row) }, needSave ? '保存并重建索引' : '重建索引')
+        actionBtns.push({ row, btn: reBtn, cleanLabel: '重建索引', dirtyLabel: '保存并重建索引', cleanTitle: '重建此本地文件库索引', dirtyTitle: '会先保存当前页面全部数据源的修改，再重建此库索引' })
+      }
+      body.push(h('div', { class: 'gd-row gd-src-actions' }, q, testBtn, reBtn))
+      if (row.fresh) body.push(h('div', { class: 'gd-hint', 'data-role': 'source-fresh', text: `新加的数据源：填好后可直接点「保存并测试」${row.type === 'fts' ? '或「保存并重建索引」' : ''}，校验通过会一并保存当前页面全部数据源的修改并执行。` }))
+    }
     return h('div', { class: `gd-src-card${row.enabled || row.type === 'folder-of-doc' ? '' : ' off'}${row.fresh ? ' fresh' : ''}`, 'data-source': row.id, 'data-type': row.type }, head, ...body, resultBox(row))
   }
   function ftsFields(row) {
     const out = []
-    out.push(field('根目录', textarea({ 'data-field': 'roots', rows: Math.max(2, (row.roots || []).length), 'aria-label': `${row.name} 根目录`, placeholder: '根目录，一行一个（可写 ~/…），如 ~/Documents/制度汇编' }, (row.roots || []).join('\n'), e => { row.roots = e.target.value.split('\n'); touch() })))
+    out.push(field('根目录',
+      textarea({ 'data-field': 'roots', rows: Math.max(2, (row.roots || []).length), 'aria-label': `${row.name} 根目录`, placeholder: '根目录，一行一个（可写 ~/…），如 ~/Documents/制度汇编' }, (row.roots || []).join('\n'), e => { row.roots = e.target.value.split('\n'); touch() }),
+      h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-browse-dir', title: '可视化点选本机文件夹', onclick: () => openBrowser(row) }, '浏览文件夹')))
     // #60 一键勾选常见办公文档（COMMON_DOC_INCLUDES）；取消回到只认 Markdown。下面的通配框照样可以手改。
     out.push(field('格式', h('label', { class: 'gd-row gd-src-on', title: COMMON_DOC_INCLUDES.join('  ') },
       checkbox({ 'data-field': 'include-office' }, includesOffice(row.include), e => { row.include = officeInclude(e.target.checked); touch(); draw() }),
       '包含常见办公文档（Word / Excel / PPT / PDF / TXT / CSV 等）')))
     out.push(field('包含', h('input', { class: 'gd-input', 'data-field': 'include', value: (row.include || []).join(', '), 'aria-label': `${row.name} 包含的文件`, oninput: e => { row.include = e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean); touch() } })))
-    if ((row.include || []).some(g => /\.(pdf|doc)$/i.test(g))) out.push(h('div', { class: 'gd-hint', 'data-role': 'include-note', text: '.docx / .xlsx / .pptx / .txt / .csv 内置就能读；.pdf 与老式 .doc 要本机有转换工具（见「运行环境」），没有时跳过并在重建索引结果里写明。' }))
+    if ((row.include || []).some(g => /\.(pdf|doc)$/i.test(g))) out.push(h('div', { class: 'gd-hint', 'data-role': 'include-note', text: '.docx / .xlsx / .pptx / .pdf / .doc / .odt / .rtf / .txt / .csv 均已内置解析（无需额外安装工具）；纯扫描件或加密 PDF 无法直接抽字，将在重建索引结果里写明。' }))
     for (const st of row.roots_status || []) out.push(h('div', { class: `gd-hint${st.exists ? '' : ' bad'}`, 'data-role': 'root-status', text: st.exists ? `${st.root}：可索引 ${st.count} 个文件` : st.reason || `文件夹不存在：${st.root}` }))
     out.push(excludeField(row))
     if (!row.fresh) {
@@ -314,6 +429,7 @@ export async function mountSources(box, ctx, { h, errText }) {
     const out = []
     // #60 接法：WeKnora（8 个只读工具白名单）/ 通用 MCP（探测后绑定一个只读检索工具）。
     out.push(field('接法', select({ 'data-field': 'mcp_preset', 'aria-label': `${row.name} 接法` }, [['weknora', 'WeKnora（8 个只读工具）'], ['generic', '通用 MCP（探测后绑定一个工具）']], generic ? 'generic' : 'weknora', e => { setMcpPreset(row, e.target.value); touch(); draw() })))
+    out.push(paramGuide(generic ? 'mcp-generic' : 'mcp-weknora'))
     out.push(field('端点', input(row, 'url', { 'data-field': 'url', 'aria-label': `${row.name} 端点地址`, placeholder: generic ? 'https://…/mcp（MCP over HTTP 端点）' : 'https://…/mcp/<端点 ID>' })))
     out.push(tokenField(row, '令牌'))
     if (!generic) {
@@ -352,6 +468,7 @@ export async function mountSources(box, ctx, { h, errText }) {
     const blocked = tools.filter(t => !t.readonly)
     return h('div', { class: `gd-src-result gd-src-disc ${d.kind}`, 'data-role': 'mcp-discover', 'data-source': row.id },
       h('div', { class: 'gd-src-result-msg', text: d.text }),
+      d.tip ? h('div', { class: 'gd-src-tip', 'data-role': 'source-tip', text: d.tip }) : null,
       d.hint === 'weknora' ? h('div', { class: 'gd-row' }, h('span', { class: 'gd-hint', text: '这个端点是 WeKnora：可以直接用 WeKnora 接法（不用绑定工具）。' }), h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'source-mcp-use-weknora', onclick: () => { setMcpPreset(row, 'weknora'); touch(); draw() } }, '改用 WeKnora 接法')) : null,
       usable.length ? h('div', { class: 'gd-src-disc-k', text: `可绑定的只读工具（${usable.length}）` }) : null,
       ...usable.map(t => toolRow(row, t, d.suggested)),
@@ -381,8 +498,12 @@ export async function mountSources(box, ctx, { h, errText }) {
     const payload = { url, ...(row.fresh ? {} : { id: row.id }), ...(token ? { token } : {}) }
     try {
       const out = await ctx.rpc.call('source.mcp_discover', payload)
-      disc.set(row, { kind: out.ok ? 'good' : 'bad', text: out.ok ? `✓ ${out.message}` : `✗ 探测失败：${out.message}`, tools: out.tools || [], suggested: out.suggested, hint: out.preset_hint })
-    } catch (e) { disc.set(row, { kind: 'bad', text: `✗ 探测失败：${saveError(e)}` }) }
+      const safeMsg = redactSecret(out.message, [token])
+      disc.set(row, { kind: out.ok ? 'good' : 'bad', text: out.ok ? `✓ ${safeMsg}` : `✗ 探测失败：${safeMsg}`, tip: out.ok ? '' : troubleshootHint(safeMsg, { type: 'mcp', mcpPreset: row.mcp_preset || 'generic', secrets: [token] }), tools: out.tools || [], suggested: out.suggested, hint: out.preset_hint })
+    } catch (e) {
+      const safeMsg = redactSecret(saveError(e), [token])
+      disc.set(row, { kind: 'bad', text: `✗ 探测失败：${safeMsg}`, tip: troubleshootHint(safeMsg, { type: 'mcp', mcpPreset: row.mcp_preset || 'generic', secrets: [token] }) })
+    }
     if (rows.includes(row)) draw()
   }
   function httpBody(row) {
@@ -390,6 +511,7 @@ export async function mountSources(box, ctx, { h, errText }) {
     const custom = prov === 'custom'
     const out = []
     out.push(field('服务', select({ 'data-field': 'provider', 'aria-label': `${row.name} 服务类型` }, HTTP_PROVIDERS.map(p => [p, HTTP_PROVIDER_LABEL[p]]), prov, e => { setHttpProvider(row, e.target.value); touch(); draw() })))
+    out.push(paramGuide(prov))
     out.push(field('地址', input(row, 'url', { 'data-field': 'url', 'aria-label': `${row.name} 服务地址`, placeholder: HTTP_URL_HINT[prov] })))
     out.push(field('知识库 ID', h('input', { class: 'gd-input', 'data-field': 'dataset_ids', 'aria-label': `${row.name} 知识库 ID`, value: (row.dataset_ids || []).join(', '), placeholder: DATASET_HINT[prov], oninput: e => { row.dataset_ids = datasetList(e.target.value); touch() } })))
     out.push(field('条数', h('input', { class: 'gd-input gd-src-num', type: 'number', min: '1', max: '20', step: '1', 'data-field': 'top_k', 'aria-label': `${row.name} 每次最多取几条`, value: String(row.top_k ?? 6), oninput: e => { row.top_k = e.target.value === '' ? undefined : Number(e.target.value); touch() } }), h('span', { class: 'gd-hint', text: '每次检索最多取几条（1–20），起草资料块最多带 6 条' })))
@@ -441,7 +563,102 @@ export async function mountSources(box, ctx, { h, errText }) {
       show('good', out.added ? `已加排除规则「${out.rule}」并提交（${out.commit.slice(0, 7)}）；再点「测试」看看命中变化${row.type === 'fts' ? '，「重建索引」会把它从库里删掉' : ''}。` : `这个文件已被规则「${out.rule}」排除，没有改动。`)
     } catch (err) { show('bad', saveError(err)) }
   }
-  function draw() { list.replaceChildren(...rows.map(card)) }
+  function closeBrowser() {
+    browseSeq++
+    browser = null
+    browserHost.style.display = 'none'
+    fill(browserHost)
+  }
+  const docCountText = (n, capped) => (n > 0 ? `${n}${capped ? '+' : ''} 份匹配文档` : '无直接匹配文档')
+  function drawBrowser() {
+    const b = browser
+    if (!b) { browserHost.style.display = 'none'; fill(browserHost); return }
+    const closeBtn = h('button', { type: 'button', class: 'gd-link', 'data-act': 'dir-close', 'aria-label': '关闭目录浏览', onclick: () => closeBrowser() }, '关闭')
+    const shortcuts = (b.shortcuts || []).length
+      ? h('div', { class: 'gd-row gd-dir-shortcuts', 'data-role': 'dir-shortcuts' }, ...b.shortcuts.map(sc => h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'dir-shortcut', 'data-path': sc.path, disabled: b.loading, onclick: () => loadDir(sc.path) }, sc.label)))
+      : null
+    const upBtn = h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'dir-up', disabled: b.loading || !b.parent, onclick: () => { if (b.parent) loadDir(b.parent) } }, '上一级')
+    const bar = h('div', { class: 'gd-row gd-dir-bar' }, upBtn, h('code', { class: 'gd-dir-cur', 'data-role': 'dir-current', text: b.display_path || b.path || '读取中…' }))
+    const subRows = (b.entries || []).map(ent => h('button', { type: 'button', class: 'gd-dir-item', 'data-act': 'dir-enter', 'data-path': ent.path, onclick: () => loadDir(ent.path) },
+      h('span', { class: 'gd-dir-name', text: ent.name }),
+      h('span', { class: 'gd-dir-count', text: docCountText(ent.doc_count, ent.doc_capped) })))
+    const content = b.loading ? h('div', { class: 'gd-empty', text: '正在读取文件夹…' })
+      : subRows.length ? h('div', { class: 'gd-dir-list', 'data-role': 'dir-entries' }, ...subRows)
+        : h('div', { class: 'gd-empty', text: '当前目录下没有可见子文件夹，可直接点下方「选择此文件夹」。' })
+    const pickBtn = h('button', { type: 'button', class: 'gd-btn primary', 'data-act': 'dir-select', disabled: b.loading || !b.path, onclick: () => selectCurrentDir() }, '选择此文件夹')
+    const dialog = h('div', {
+      class: 'gd-modal gd-dir-modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': '选择本地文件夹',
+      'data-role': 'dir-browser',
+      tabindex: '-1',
+      onkeydown: ev => { if (ev?.key === 'Escape') { ev.stopPropagation?.(); closeBrowser() } },
+    },
+    h('div', { class: 'gd-modal-head' }, h('strong', { text: '选择本地文件夹' }), closeBtn),
+    shortcuts,
+    bar,
+    b.path && !b.loading ? h('div', { class: 'gd-hint gd-modal-meta', 'data-role': 'dir-summary', text: `当前目录直接包含：${docCountText(b.doc_count || 0, b.doc_capped)}（已隐藏 . 开头目录、node_modules 与符号链接；如需使用隐藏目录或符号链接，请在根目录文本框手动输入路径）` }) : null,
+    b.error ? h('div', { class: 'gd-hint bad gd-modal-warn', 'data-role': 'dir-error', text: b.error }) : null,
+    h('div', { class: 'gd-modal-body' }, content),
+    b.truncated ? h('div', { class: 'gd-hint gd-modal-meta', 'data-role': 'dir-truncated', text: `共 ${b.total_dirs} 个子文件夹，当前仅展示前 ${b.entries.length} 个；如需更深路径可直接在文本框输入。` }) : null,
+    h('div', { class: 'gd-row gd-modal-foot' }, h('button', { type: 'button', class: 'gd-btn', 'data-act': 'dir-cancel', onclick: () => closeBrowser() }, '取消'), h('span', { class: 'gd-spacer' }), pickBtn))
+    const mask = h('div', { class: 'gd-modal-mask', 'data-role': 'dir-browser-mask', onclick: ev => { if (ev?.target === mask) closeBrowser() } }, dialog)
+    browserHost.style.display = ''
+    fill(browserHost, mask)
+    dialog.focus?.()
+  }
+  async function loadDir(targetPath = '', { fallbackHome = false } = {}) {
+    if (!browser) return
+    const seq = ++browseSeq
+    browser.loading = true
+    browser.error = ''
+    drawBrowser()
+    const include = (browser.row.include || []).map(s => String(s || '').trim()).filter(Boolean)
+    const payload = { ...(targetPath ? { path: targetPath } : {}), ...(include.length ? { include } : {}) }
+    try {
+      const out = await ctx.rpc.call('source.browse_dirs', payload)
+      if (browseSeq !== seq || !browser) return
+      Object.assign(browser, out, { loading: false, error: '' })
+      drawBrowser()
+    } catch (e) {
+      if (browseSeq !== seq || !browser) return
+      const why = saveError(e)
+      if (fallbackHome && targetPath) {
+        try {
+          const homeOut = await ctx.rpc.call('source.browse_dirs', include.length ? { include } : {})
+          if (browseSeq !== seq || !browser) return
+          Object.assign(browser, homeOut, { loading: false, error: `原路径「${targetPath}」无法打开（${why}），已切回主目录` })
+          drawBrowser()
+          return
+        } catch { /* fall through to original error */ }
+      }
+      browser.loading = false
+      browser.error = `读取失败：${why}`
+      drawBrowser()
+    }
+  }
+  function openBrowser(row) {
+    const first = (row.roots || []).map(s => String(s || '').trim()).find(Boolean) || ''
+    browser = { row, path: '', display_path: '', parent: '', doc_count: 0, doc_capped: false, entries: [], total_dirs: 0, truncated: false, shortcuts: [], loading: true, error: '' }
+    loadDir(first, { fallbackHome: Boolean(first) })
+  }
+  function selectCurrentDir() {
+    if (!browser?.path) return
+    const targetRow = browser.row
+    const picked = browser.display_path || browser.path
+    const res = appendRoot(targetRow.roots, picked)
+    if (res.error) { browser.error = res.error; drawBrowser(); return }
+    closeBrowser()
+    if (res.duplicate) { show('', `根目录中已有「${picked}」，未重复添加`); return }
+    targetRow.roots = res.roots
+    const autoOn = !targetRow.enabled && res.wasEmpty
+    if (autoOn) targetRow.enabled = true
+    dirty = true
+    draw()
+    show('good', autoOn ? `已添加根目录「${picked}」并自动勾选启用，点「保存并重建索引」会一并保存当前页面全部数据源修改并开始建库。` : `已添加根目录「${picked}」，点「保存并重建索引」会一并保存当前页面全部数据源修改使其生效。`)
+  }
+  function draw() { actionBtns.length = 0; list.replaceChildren(...rows.map(card)) }
   /** #60 按模板新增：多一张预填好的卡片，滚到它并把光标放进第一个要填的框。 */
   function addFromTemplate(t) {
     rows = addSource(rows, t.type, t.opts)
@@ -450,7 +667,7 @@ export async function mountSources(box, ctx, { h, errText }) {
     const el = list.lastElementChild || list.children?.[list.children.length - 1]
     el?.scrollIntoView?.({ block: 'nearest' })
     el?.querySelector?.('[data-field="roots"], [data-field="url"]')?.focus?.()
-    show('', `已加一张「${t.label}」卡片：填好后点「保存数据源」`)
+    show('', `已加一张「${t.label}」卡片：填好后可直接点「保存并测试」${t.type === 'fts' ? '或「保存并重建索引」' : ''}（会一并保存当前页面全部数据源的修改）`)
   }
 
   async function reload(note) {
@@ -460,29 +677,49 @@ export async function mountSources(box, ctx, { h, errText }) {
     draw()
     if (note) show('good', note)
   }
+  async function ensureSavedRow(row) {
+    const targetId = String(row.id || '').trim()
+    const savedQ = row.testQ
+    if (!row.fresh && !dirty) return row
+    const ok = await save({ forId: targetId })
+    if (!ok) return null
+    const freshRow = rows.find(r => r.id === targetId)
+    if (freshRow && savedQ !== undefined) freshRow.testQ = savedQ
+    return freshRow || null
+  }
   async function test(row) {
-    if (dirty) { show('bad', '有未保存的修改：先点「保存数据源」再测试（测试用的是已保存的登记）'); return }
-    results.set(row.id, { kind: '', text: '测试中…' })
+    const secrets = rowSecrets(row)
+    const target = await ensureSavedRow(row)
+    if (!target) return
+    const q = String(target.testQ || (target.type === 'fts' ? '工作' : '工作 总结')).slice(0, 200)
+    results.set(target.id, { kind: '', text: '测试中…' })
     draw()
+    const errCtx = { type: target.type, provider: target.provider || '', mcpPreset: target.mcp_preset || '', secrets }
     try {
-      const out = await ctx.rpc.call('source.test', { id: row.id, q: String(row.testQ || (row.type === 'fts' ? '工作' : '工作 总结')).slice(0, 200) })
-      results.set(row.id, { kind: out.ok ? 'good' : 'bad', text: out.ok ? `✓ ${out.message}` : `✗ 测试失败：${out.message}`, hits: out.hits })
-    } catch (e) { results.set(row.id, { kind: 'bad', text: `✗ 测试失败：${saveError(e)}` }) }
+      const out = await ctx.rpc.call('source.test', { id: target.id, q })
+      const safeMsg = redactSecret(out.message, secrets)
+      results.set(target.id, { kind: out.ok ? 'good' : 'bad', text: out.ok ? `✓ ${safeMsg}` : `✗ 测试失败：${safeMsg}`, tip: out.ok ? '' : troubleshootHint(safeMsg, errCtx), hits: out.hits })
+    } catch (e) {
+      const safeMsg = redactSecret(saveError(e), secrets)
+      results.set(target.id, { kind: 'bad', text: `✗ 测试失败：${safeMsg}`, tip: troubleshootHint(safeMsg, errCtx) })
+    }
     draw()
   }
   async function reindex(row) {
-    if (dirty) { show('bad', '有未保存的修改：先点「保存数据源」再重建索引'); return }
+    const target = await ensureSavedRow(row)
+    if (!target) return
     let task
-    try { ({ task } = await ctx.rpc.call('source.reindex', { id: row.id })) } catch (e) { results.set(row.id, { kind: 'bad', text: `✗ ${saveError(e)}` }); draw(); return }
-    row.index = { ...(row.index || {}), running: true }
-    results.set(row.id, { kind: '', text: '重建索引中…' })
+    try { ({ task } = await ctx.rpc.call('source.reindex', { id: target.id })) } catch (e) { results.set(target.id, { kind: 'bad', text: `✗ ${saveError(e)}` }); draw(); return }
+    target.index = { ...(target.index || {}), running: true }
+    results.set(target.id, { kind: '', text: '重建索引中…' })
     draw()
+    const rowId = target.id
     const poll = async () => {
       timers.delete(timer)
       let st
-      try { st = await ctx.rpc.call('task.get', { task }) } catch (e) { results.set(row.id, { kind: 'bad', text: `✗ 查询进度失败：${saveError(e)}` }); draw(); return }
+      try { st = await ctx.rpc.call('task.get', { task }) } catch (e) { results.set(rowId, { kind: 'bad', text: `✗ 查询进度失败：${saveError(e)}` }); draw(); return }
       if (st.state === 'running') {
-        results.set(row.id, { kind: '', text: `重建索引中… 已处理 ${st.progress?.done || 0} / ${st.progress?.total || '?'} 个文件` })
+        results.set(rowId, { kind: '', text: `重建索引中… 已处理 ${st.progress?.done || 0} / ${st.progress?.total || '?'} 个文件` })
         draw()
         timer = setTimeout(poll, 1000); timers.add(timer); return
       }
@@ -491,16 +728,24 @@ export async function mountSources(box, ctx, { h, errText }) {
         ? `✓ 索引完成：遍历 ${r.total} 个文件，新建/更新 ${r.indexed}、未变跳过 ${r.skipped}、删除 ${r.removed}${r.too_large ? `、过大未建 ${r.too_large}` : ''}${r.failed ? `、读不出 ${r.failed}${r.failures?.length ? `（${r.failures.slice(0, 3).join('；')}${r.failures.length > 3 ? ' 等' : ''}）` : ''}` : ''}；库里共 ${r.files} 个文件 / ${r.segs} 段，用时 ${(r.ms / 1000).toFixed(1)} 秒${r.missing.length ? `。${r.missing.join('；')}` : ''}`
         : `✗ 重建索引失败：${st.error || st.state}`
       await reload().catch(() => {})
-      results.set(row.id, { kind: st.state === 'done' ? 'good' : 'bad', text })
+      results.set(rowId, { kind: st.state === 'done' ? 'good' : 'bad', text })
       draw()
     }
     let timer = setTimeout(poll, 800)
     timers.add(timer)
   }
   const saveBtn = h('button', { type: 'button', class: 'gd-btn primary', 'data-act': 'sources-save', onclick: () => save() }, '保存数据源')
-  async function save() {
+  async function save({ forId = '' } = {}) {
+    if (saving) return false
     const problems = rowsProblems(rows)
-    if (problems.length) { show('bad', `没有保存：${problems.join('；')}`); return }
+    if (problems.length) {
+      const text = `没有保存：${problems.join('；')}`
+      show('bad', text)
+      if (forId) { results.set(forId, { kind: 'bad', text: `✗ ${text}` }); draw() }
+      return false
+    }
+    const secrets = rowSecrets()
+    saving = true
     saveBtn.disabled = true
     try {
       const tok = tokenChanges(rows)
@@ -510,7 +755,13 @@ export async function mountSources(box, ctx, { h, errText }) {
       dirty = false
       draw()
       show('good', `${out.commit ? `已保存到 sources.yaml 并提交（${out.commit.slice(0, 7)}）` : 'sources.yaml 没有变化'}${tok.tokens.length ? `；令牌已更新（${tok.tokens.length} 个，只存插件私有目录）` : ''}${tok.clear_tokens.length ? `；已清除 ${tok.clear_tokens.length} 个令牌` : ''}。`)
-    } catch (e) { show('bad', saveError(e)) } finally { saveBtn.disabled = false }
+      return true
+    } catch (e) {
+      const safeMsg = redactSecret(saveError(e), secrets)
+      show('bad', safeMsg)
+      if (forId) { results.set(forId, { kind: 'bad', text: `✗ 保存失败：${safeMsg}` }); draw() }
+      return false
+    } finally { saving = false; saveBtn.disabled = false }
   }
 
   draw()
@@ -525,7 +776,8 @@ export async function mountSources(box, ctx, { h, errText }) {
     ...(data.data_dir ? [] : [h('p', { class: 'gd-hint bad', text: '插件没有私有数据目录：本地索引与令牌不可用。' })]),
     list,
     templates,
-    h('div', { class: 'gd-row gd-roles-foot' }, saveBtn, msg))
+    h('div', { class: 'gd-row gd-roles-foot' }, saveBtn, msg),
+    browserHost)
   // #46 返回卸载函数，附 dirty()：设置抽屉据此拦 Esc / 点遮罩，不静默丢未保存的登记修改。
-  return Object.assign(() => { for (const t of timers) clearTimeout(t); timers.clear() }, { dirty: () => dirty })
+  return Object.assign(() => { closeBrowser(); for (const t of timers) clearTimeout(t); timers.clear() }, { dirty: () => dirty })
 }

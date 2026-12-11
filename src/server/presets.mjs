@@ -4,9 +4,9 @@
 // presets/ 不存在时建内置「空白」（blank）与 #57 出厂文种预设（preset-builtin.mjs），并提交一次「初始化文体预设」。
 // 保存只改本期认识的键（name/extends/skeleton/rules/title_patterns/sample_policy，范文入库时再改 samples 与 style.measured），
 // 其余键（skills/sources/gates/roles/ppt_rules/output/style.params_ref、注释）原样保留，手改也能活。
-import { readFile, mkdir, writeFile, rename, readdir, rm } from 'node:fs/promises'
+import { readFile, mkdir, writeFile, rename, readdir, rm, lstat, realpath } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, isAbsolute, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import YAML from 'yaml'
 import { slugify, paragraphs } from './text.mjs'
@@ -23,6 +23,9 @@ export const SAMPLE_TEXT_EXTS = ['md', 'markdown', 'txt']
 // #58 转换走 convert.mjs：docx/xlsx/pptx/odt/rtf/csv 内置解析，pdf/doc 用本机工具
 export const SAMPLE_CONVERT_EXTS = ['docx', 'doc', 'pdf', 'rtf', 'odt', 'xlsx', 'pptx', 'csv']
 export const SAMPLE_MAX_BYTES = 1400000
+/** #65 单篇范文只读预览字符上限（UTF-8 最坏约 300KB，远低于宿主 2MB RPC JSON 上限）。 */
+export const SAMPLE_READ_MAX_CHARS = 100000
+export const SAMPLE_PATH_RE = /^samples\/[^/\\\0]+\.md$/
 /** 提取分块：每块（一篇范文或其一段一级标题之下的内容）不超过这么多字；一次提取最多这么多块，其余如实报「未参与提取」。 */
 export const EXTRACT_CHUNK_CHARS = 12000
 export const EXTRACT_MAX_CHUNKS = 8
@@ -69,6 +72,36 @@ export class PresetError extends Error {
 export function checkId(id) {
   if (typeof id !== 'string' || !PRESET_ID_RE.test(id)) throw new PresetError('invalid_input', `文体预设 ID 不合法：「${String(id).slice(0, 40)}」（小写字母、数字、连字符，1–40 位）`)
   return id
+}
+/** #65 校验范文相对路径：必须在 samples/ 下一层、.md 结尾、非隐藏名且不含 .. 或空字节。 */
+export function checkSamplePath(path) {
+  if (typeof path !== 'string' || !SAMPLE_PATH_RE.test(path) || path.includes('..') || path.slice('samples/'.length).startsWith('.')) {
+    throw new PresetError('invalid_input', `范文路径不合法：「${String(path).slice(0, 80)}」（须为 samples/<文件名>.md）`)
+  }
+  return path
+}
+/** 办公文档范文的关联原件路径（samples/a.docx.md → samples/a.docx）；纯文本范文返回空字符串。 */
+export function sampleOriginRel(path) {
+  const origin = String(path || '').replace(/\.md$/, '')
+  return /\.[A-Za-z0-9]{1,8}$/.test(origin.replace(/^samples\//, '')) ? origin : ''
+}
+async function isInsideSamples(dir, rel) {
+  try {
+    const base = await realpath(join(dir, 'samples'))
+    const target = await realpath(join(dir, rel))
+    const diff = relative(base, target)
+    return Boolean(diff) && !diff.startsWith('..') && !diff.split(sep).includes('..') && !isAbsolute(diff)
+  } catch { return false }
+}
+async function pathExistsNoFollow(file) {
+  try { await lstat(file); return true } catch { return false }
+}
+async function readSampleStats(dir, path, text) {
+  try {
+    const stats = JSON.parse(await readFile(join(dir, `${path}.stats.json`), 'utf8'))
+    if (stats && typeof stats === 'object' && typeof stats.chars === 'number') return stats
+  } catch { /* fall back to compute */ }
+  return sampleStats(text)
 }
 const relDir = id => `${PRESETS_DIR}/${id}`
 const hashText = t => createHash('sha256').update(String(t).replace(/\r\n?/g, '\n').trimEnd(), 'utf8').digest('hex')
@@ -168,13 +201,100 @@ export async function presetSamples(repo, id, preset) {
   for (const path of preset.samples) {
     let text = ''
     try { text = await readFile(join(dir, path), 'utf8') } catch { out.push({ path, origin: '', missing: true, stats: sampleStats('') }); continue }
-    let stats = null
-    try { stats = JSON.parse(await readFile(join(dir, `${path}.stats.json`), 'utf8')) } catch { stats = null }
-    if (!stats || typeof stats !== 'object' || typeof stats.chars !== 'number') stats = sampleStats(text)
-    const origin = path.replace(/\.md$/, '')
-    out.push({ path, origin: /\.[A-Za-z0-9]{1,8}$/.test(origin.replace(/^samples\//, '')) && existsSync(join(dir, origin)) ? origin : '', stats })
+    const stats = await readSampleStats(dir, path, text)
+    const origin = sampleOriginRel(path)
+    out.push({ path, origin: origin && existsSync(join(dir, origin)) && await isInsideSamples(dir, origin) ? origin : '', stats })
   }
   return out
+}
+
+/** #65 只读预览单篇已入库范文：不初始化、不写文件；拒绝未登记路径与符号链接逃逸；超长截断并标 truncated=true。 */
+export async function readSample(repo, id, path, { maxChars = SAMPLE_READ_MAX_CHARS } = {}) {
+  checkId(id)
+  checkSamplePath(path)
+  const lib = await readPresetLib(repo)
+  const preset = lib.all.get(id)
+  if (!preset) throw new PresetError('not_found', `找不到文体预设「${id}」`)
+  if (!preset.samples.includes(path)) throw new PresetError('not_found', `范文「${path.replace(/^samples\//, '')}」不在该文体预设清单中`)
+  const dir = join(repo.root, relDir(id))
+  const file = join(dir, path)
+  let lst
+  try { lst = await lstat(file) } catch { throw new PresetError('not_found', `范文文件缺失或已被移除：${path.replace(/^samples\//, '')}`) }
+  if (lst.isSymbolicLink() || !(await isInsideSamples(dir, path))) throw new PresetError('invalid_input', '拒绝读取指向范文目录之外的符号链接文件')
+  if (!lst.isFile()) throw new PresetError('invalid_input', '目标范文不是普通文件')
+  const text = await readFile(file, 'utf8')
+  const stats = await readSampleStats(dir, path, text)
+  const originRel = sampleOriginRel(path)
+  const origin = originRel && (await pathExistsNoFollow(join(dir, originRel))) && !(await lstat(join(dir, originRel))).isSymbolicLink() && (await isInsideSamples(dir, originRel)) ? originRel : ''
+  const cap = Math.max(1, Math.min(Number(maxChars) || SAMPLE_READ_MAX_CHARS, SAMPLE_READ_MAX_CHARS))
+  const truncated = text.length > cap
+  return { id, path, origin, content: truncated ? text.slice(0, cap) : text, chars: text.length, truncated, stats }
+}
+
+/**
+ * #65 删除单篇已入库范文：写锁内按 preset.yaml 现值核对并移除条目，同步删除 .md、.stats.json 与未被引用的关联原件
+ * （缺失文件也允许清理悬空条目；删除不跟随软链接），重算 style.measured（删空归 {}），一次只含该预设目录的 Git 提交；
+ * 若提交失败则恢复暂移文件与原 preset.yaml 并复位该目录索引。
+ */
+export async function removeSample(repo, id, path) {
+  checkId(id)
+  checkSamplePath(path)
+  const lib = await loadPresetLib(repo)
+  if (!lib.all.has(id)) throw new PresetError('not_found', `找不到文体预设「${id}」`)
+  return repo.exclusive(async () => {
+    const rel = relDir(id)
+    const dir = join(repo.root, rel)
+    const file = join(dir, PRESET_FILE)
+    let oldYaml
+    try { oldYaml = await readFile(file, 'utf8') } catch { throw new PresetError('not_found', `找不到文体预设「${id}」`) }
+    const doc = YAML.parseDocument(oldYaml)
+    if (doc.errors?.length || (doc.contents !== null && !YAML.isMap(doc.contents))) {
+      throw new PresetError('invalid_input', `${rel}/${PRESET_FILE} 不是合法的 YAML，范文没有删除`)
+    }
+    const raw = doc.toJS() || {}
+    const presetName = String(raw.name || lib.all.get(id)?.name || id)
+    const nowSamples = normalizePreset({ samples: raw.samples || [] }, id).value.samples
+    if (!nowSamples.includes(path)) throw new PresetError('not_found', `范文「${path.replace(/^samples\//, '')}」不在该文体预设清单中`)
+    const remaining = nowSamples.filter(p => p !== path)
+    const origin = sampleOriginRel(path)
+    const candidates = [path, `${path}.stats.json`]
+    if (origin && !remaining.some(p => sampleOriginRel(p) === origin) && !remaining.includes(origin)) candidates.push(origin)
+    const parkedDir = join(repo.root, '.git', `gongwen-sample-rm-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+    const moved = []
+    let yamlWritten = false
+    try {
+      for (const itemRel of candidates) {
+        const src = join(dir, itemRel)
+        if (!(await pathExistsNoFollow(src))) continue
+        if (!moved.length) await mkdir(parkedDir, { recursive: true })
+        const dst = join(parkedDir, String(moved.length))
+        await rename(src, dst)
+        moved.push({ rel: itemRel, src, dst })
+      }
+      setList(doc, 'samples', remaining)
+      const stats = []
+      for (const p of remaining) {
+        try { stats.push(JSON.parse(await readFile(join(dir, `${p}.stats.json`), 'utf8'))) } catch {
+          try { stats.push(sampleStats(await readFile(join(dir, p), 'utf8'))) } catch { /* missing sample */ }
+        }
+      }
+      const measured = aggregateMeasured(stats)
+      if (!YAML.isMap(doc.get('style'))) doc.set('style', doc.createNode({ params_ref: '', measured: {} }))
+      doc.setIn(['style', 'measured'], doc.createNode(measured))
+      await writeAtomic(file, doc.toString())
+      yamlWritten = true
+      const label = path.replace(/^samples\//, '')
+      const commit = await repo.commit([rel], `删除文体范文：${presetName}（${id}）× ${label}`.slice(0, 500))
+      if (moved.length) await rm(parkedDir, { recursive: true, force: true })
+      return { id, path, removed_files: moved.map(m => m.rel), samples: remaining, measured, commit }
+    } catch (error) {
+      if (yamlWritten) { try { await writeAtomic(file, oldYaml) } catch { /* best-effort restore */ } }
+      for (const m of moved.reverse()) { try { await rename(m.dst, m.src) } catch { /* best-effort restore */ } }
+      try { await repo.git(['reset', '-q', '--', rel]) } catch { /* index already clean */ }
+      if (moved.length) await rm(parkedDir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+  })
 }
 
 /** 上次提取生效时的机器结果（「重新提取」的比对底）。没有时返回空表。 */

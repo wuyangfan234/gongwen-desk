@@ -1,0 +1,25 @@
+# 编辑器统一设置，见 https://editorconfig.org
+# 规则取自仓库现有文件：UTF-8、LF、末尾换行、不留行尾空白（CI 的 git diff --check 也查这一条，Markdown 同样适用）；
+# JS / JSON / YAML / CSS / Shell / Markdown 两空格，Python 四空格。
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+# 生成物、内部取证与测试样本保持原样，不让编辑器改写
+[{dist/**,docs/evidence/**,tests/fixtures/**,package-lock.json}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset

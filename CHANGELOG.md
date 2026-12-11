@@ -3,6 +3,33 @@
 按卡号列出每张卡交付的功能。卡号是开发时的任务编号；括号里是合并进 main 的提交。
 期次见《写作工作台-设计文档》§11。
 
+## 未发版
+
+| 卡号 | 一句话 | 关键取舍 |
+|---|---|---|
+| （无） | | |
+
+## 0.11.0 — 2026-12-11
+
+**本版在 0.10.0 公开版之上补齐「装上就能用」的底座与写作体验**：#64 把 Word 出件、XML 校验、写作说明与字体扫描全部改成纯 Node 实现，`.pdf` / `.doc` 改为内置纯 JS 解析，不再强依赖 Python、`python-docx`、`fc-list` 或外部转换工具，缺公文字体时可直接出「本机预览版」；#65 让范文与数据源零门槛接入（范文预览删除、上传范文建文体与一键并入并保存、本地文件库「浏览文件夹」、数据源「保存并测试」与脱敏排查提示）；#66 升级界面与写作交互（视觉系统精修、实时字数 / 段数 / 预估页数底栏、左栏折叠与专注模式、公文快捷指令）；#67 对齐仓库文档并在零外部依赖的隔离宿主上用公开包跑通全链路终验；另补记 0.10.0 一节漏掉的 #62（公开仓隐私清理与开源标准件）。版本号 0.10.0 → 0.11.0（`package.json`、`plugin.json`、`package-lock.json` 根包两处、`contracts/plugin.json` 描述、MCP 知识库客户端 `clientInfo`、`README.md` 文首一致，`tests/contracts.test.mjs` 锁住前五处）；`docs/使用说明.md` 与 `docs/已知限制.md` 内容已覆盖 #64–#66，文首版本行随之改为 0.11.0。本版不打 tag、不推送、不改生产插件，公开仓发布另行操作。
+
+| 卡号 | 一句话 | 关键取舍 |
+|---|---|---|
+| #67 | 仓库文档对齐（`#64–#66`）与公开包隔离宿主全链路终验：逐字同步 `README.md` 与 `docs/使用说明.md`（纯 Node 零 Python 出件与「本机预览版」、内置 PDF / `.doc` 解析、范文建文体/预览/删除/一键并入并保存、目录浏览弹窗/保存即测/脱敏排查指引、左栏折叠与专注模式、实时字数页数底栏、公文快捷指令胶囊）；补齐 `docs/CONTRACTS.md`「界面颜值与写作交互升级（#66）」小节；逐条复核 `docs/已知限制.md` 全 65 条（保持 65 条编号与总数不变，仅最小同步 `#64/#66` 细节）；完成 `public:check` 零命中导出树隔离校验与零外部依赖隔离宿主真机全链路终验，落盘 `docs/evidence/todo67-acceptance.md` | 保持版本 `0.10.0` 不变，不打 tag、不推送远端、不改动生产；仅修改文档与开发证据目录（不进公开包），不触碰业务源码、契约、`dist/` 与既有测试断言；隔离真机使用无 `node_modules` 公开包、空稿件仓库、`NODE_ENV=test` 与剥离外部工具的环境变量，测完清理临时目录并核对生产零污染 |
+| #66 | 界面颜值与写作交互升级：新增纯函数模块 `src/client/docstats.mjs` 与 `src/client/prompts.mjs`，稿纸底部接入实时字数/段数/GB/T 9704 预估页数与审读时长状态栏（空态自动隐藏）；支持左栏折叠（持久化 + 左边缘展开把手）与沉浸专注写作模式（`⌘\` / `⌘⇧\`，退出还原进入前栏位）；升级对话空态欢迎区与输入区公文快捷指令胶囊（按阶段/文体/空稿动态切换，点击填入聚焦不自动发送，未开稿与运行中禁用）；全面精修浅色/深色视觉系统（徽标、选中态竖条、A4 稿纸立体阴影与定稿只读色带角标、修改卡片 diff 对比、对话气泡、输入框聚焦光晕与纤细滚动条）；修复 `#65` 独立审查留存的 3 处数据源提示瑕疵 | 段数统计复用空行分块并跳过 Markdown 标题行，与 `[n]` 段号口径一致；专注模式不覆盖左栏持久化折叠偏好，任意手动展开即退出专注；快捷键跳过 IME 组词、设置抽屉与模态弹窗，不触碰 `⌘S` 与 `Esc`；严守 `.gd-toolbar` 三组子控件、`role: 'toolbar'`（2 处）与 `#50` CSS 锁定规则，不修改 ProseMirror 内部节点、后端代码、契约及用户手册 |
+| #65 | 范文与数据源零门槛接入：新增 `preset.sample_read` / `preset.sample_remove` 与前端范文预览删除、上传范文建文体、上传后一键提取及提取差异「一键并入并保存」；新增只读目录浏览 RPC `source.browse_dirs`（过滤隐藏目录 / `node_modules` / 符号链接、防 `..` 越界与逃逸）与本地文件库「浏览文件夹」弹窗；出厂 `defaultSources()` 本地默认 `include` 改为 `COMMON_DOC_INCLUDES`（保留老仓库省略 `include` 兼容）；数据源新加 / 未保存卡片支持「保存并测试」「保存并重建索引」，补齐平台参数查找指引与脱敏中文排查提示；开箱引导增设「上传范文建文体」「接入本地办公文件夹」直达入口并同步 `#64` 全格式内置解析状态 | 范文预览上限 100,000 字符并在浮层注明截断；`removeSample` 写锁内暂移删除文件并支持 Git 提交失败回滚，保持 `sample.from_doc` 对未定稿拒 `not_frozen` 不变；`source.browse_dirs` 仅浅层计数并设扫描与条数上限防阻塞主线程；提取差异「一键并入并保存」保留人工勾选确认与「并入草稿」微调路径（R1 不变）；不改全站视觉与 `docs/使用说明.md` |
+| #64 | 零外部依赖出件与解析底座：Word 出件、XML 校验、写作说明与跨平台字体扫描全部纯 Node 实现（不再强依赖 Python / `python-docx` / `PyYAML` / `fc-list`）；桌面端导出旁新增「本机预览版」开关，按 `layout.yaml` `font_fallback` 替换缺失公文字体并独立落盘；`.pdf` 与 `.doc` 新增内置纯 JS 解析（打包进 `dist/server.mjs`）；`env.info` 与设置页「运行环境」如实标出内置引擎就绪，Python / 外部 CLI 降为可选增强 | 保留 `scripts/export/*.py` 与 `tests/export/` 作参考实现与双向对拍基线；正式件校验仍独立读盘 `layout.yaml` 与 `.docx`，预览件校验独立写 `out/校验-本机预览.json` 不覆盖 `out/校验.json`；PDF 仅引入纯 JS MIT 包 `unpdf`（兼容 `npm ci --ignore-scripts`），`/ActualText` 补齐按页校验标记数防嵌套 XObject 错位；纯扫描件 PDF 与加密件仍给出清晰中文提示；外部 CLI 装了仍优先作可选增强；不改 `docs/使用说明.md`（留给后续文档收口卡） |
+| #62 | 公开仓隐私深度清理与开源标准件补齐：公开面剥离内部研发痕迹，`scripts/pack-public.mjs` 增加内部痕迹扫描；补 `LICENSE`（MIT）、`SECURITY.md`、`.node-version`（22）、`.gitignore` 与 CI（`.github/workflows/check.yml`，跑与本地同一套门禁）；内部痕迹单测改用虚构实体 ID，公开面用例按 `docs/evidence/` 是否存在锁数目 | 在 0.10.0 记录写成之后合并（提交 `900c285`），已随公开仓首个提交 `51ecf86`「公文写作台 0.10.0（公开就绪版）」一并发布，0.10.0 一节漏记，此处补记；不改业务逻辑与契约字段；公开仓只从导出树建立 |
+
+### #64 纯 Node Word 出件、跨平台字体预览与内置 PDF/.doc 解析
+
+- 改前：导出 Word 与生成写作说明强依赖本机 Python 3.9+ 及 `python-docx` / `PyYAML`；缺公文字体时预览版只能在终端跑命令行；导入 `.pdf` / `.doc` 在没有 `pdftotext` / `anydoc` / `textutil` / `antiword` 的机器上直接报错；运行环境面板将缺 Python / PDF 工具标红阻断。
+- 改后：
+  - 新增纯 Node 出件与解析子模块（`src/server/zip-util.mjs`、`export-layout.mjs`、`fonts.mjs`、`docx-gen.mjs`、`docx-verify.mjs`、`notes.mjs`、`pdf-extract.mjs`、`doc-extract.mjs`），全部由 esbuild 打包进 `dist/server.mjs`。固定 ZIP 时间戳 `1980-01-01 00:00:00`，同稿同配置逐字节一致；出件与校验均响应 `AbortSignal` 支持大稿件途中中止。
+  - `contracts/plugin.json` 新增可选 `exportDocxInput.preview_fonts`、`exportResult.preview_fonts` / `font_substitutions` 与 `envInfo.export_engine`；正式件独立读取 `layout.yaml` 校验并写 `out/校验.json`，本机预览版输出 `out/<标题>-本机预览.docx` 与 `out/校验-本机预览.json`（互不覆盖）。
+  - 桌面端导出入口增加「本机预览版」开关（`src/client/index.mjs`、`src/client/export.mjs`）；设置页「运行环境」（`src/client/settings-env.mjs`）与开箱引导（`src/client/onboarding.mjs`）显示内置纯 Node 引擎与全格式内置转换就绪，缺公文字体使用浅/深色自适应 `--gd-warn` 非阻塞提示。
+  - 同步更新 `README.md`、《已知限制》（第 10、65 条与文首索引）与 `docs/CONTRACTS.md`；新增零外部依赖全量单测 `tests/todo64.test.mjs`。
+
 ## 0.10.0 — 2026-12-08（公开就绪版）
 
 **本版把插件从个人自用整理成别人也能装、能接自己数据库的公开插件**，只服务中国公文场景，界面与文档只有中文（`plugin.json` 的 12 个语言键仍统一填同一份中文以满足宿主校验）。公开化分五步：#57 去私化与出厂文种预设、#58 解除本机强依赖、#59 多源自有库后端、#60 多源向导与开箱引导、#61 文档重写与公开收口。0.9.2 之后、#57 之前合并的「正文配图」「工具显示精简」「一个对话框」「去繁为简」与 #53–#56 一并收进本版。版本号 0.9.2 → 0.10.0（`package.json`、`plugin.json`、`package-lock.json` 根包两处、`contracts/plugin.json` 描述、MCP 知识库客户端 `clientInfo` 五处一致，`tests/contracts.test.mjs` 锁住）。本版不打 tag、不推送、不改生产插件，发布由使用者决定后另行操作。

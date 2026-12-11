@@ -34,6 +34,12 @@ import { PptProgress, PptAborted, isAborted, untilAborted, PPT_STOPPED_TEXT, PPT
 import { Annotations, annoItems, annoFor } from './annotate.mjs'
 import { anchorForSelection, norm, rewritePrompt, rewriteOnce, respondModelId, defaultRewriteModel, isSameModel, REWRITE_TIMEOUT_MS } from './rewrite.mjs'
 import { NoToolsMarks, parseChangesReply, parseReviewReply, stripReviewFence, problemsText, noToolsBanner, wrapNoToolsTurn, NO_TOOLS_RESEND_LABEL, SessionModes, sessionFlip, sessionResetText, UNADOPTED_TEXT, UNADOPTED_RESET_LABEL } from './notools.mjs'
+import { countDocStats, formatStatsText, formatStatsTitle } from './docstats.mjs'
+import { quickPrompts, applyPromptText } from './prompts.mjs'
+
+/** #66 左栏折叠偏好键名与打字统计防抖时长。 */
+const LEFT_COLLAPSED_KEY = 'gongwen-desk:left-collapsed'
+const STATS_DEBOUNCE_MS = 100
 
 /** #24 「引用内容」勾选的防抖时长：停手这么久才重拼（重拼会重查本地索引与 MCP 知识库）。 */
 export const CONTEXT_DEBOUNCE_MS = 400
@@ -190,8 +196,9 @@ async function mountDesk(root, ctx) {
   const archProject = h('select', { class: 'gd-select gd-arch-f', 'data-act': 'archive-project', 'aria-label': '按项目筛选', onchange: () => renderList() })
   const archFilters = h('div', { class: 'gd-arch-filters', 'data-role': 'archive-filters', style: 'display:none' }, archPreset, archMonth, archProject)
   const groupTitle = h('span', { class: 'gd-group-t', text: '你的文稿' })
+  const leftToggleBtn = iconBtn('sidebar', '收起侧栏', { class: 'gd-left-toggle', 'data-act': 'toggle-left', title: '收起左侧文稿栏（⌘\\）', 'aria-expanded': 'true', onclick: () => toggleLeft(true) })
   const left = h('section', { class: 'gd-col gd-left', 'aria-label': '文稿' },
-    h('div', { class: 'gd-ws' }, h('span', { class: 'gd-ws-ic' }, ic('spark')), h('span', { class: 'gd-ws-name', text: '公文写作台' })),
+    h('div', { class: 'gd-ws' }, h('span', { class: 'gd-ws-ic' }, ic('spark')), h('span', { class: 'gd-ws-name', text: '公文写作台' }), leftToggleBtn),
     h('div', { class: 'gd-seg', role: 'tablist', 'aria-label': '左栏视图' }, viewDocsBtn, viewArchBtn),
     h('div', { class: 'gd-search' }, searchBox, searchBtn),
     searchInfo,
@@ -235,9 +242,11 @@ async function mountDesk(root, ctx) {
   const sampleEl = h('div', { class: 'gd-export gd-sample', 'data-role': 'sample-panel', style: 'display:none' })
   // #36 不设 role=status：派生中面板里有每秒刷新的秒数，整块播报会每秒读一次；阶段文字自带 aria-live（pptprogress.mjs）。
   const pptEl = h('div', { class: 'gd-export gd-ppt', 'data-role': 'ppt-result', style: 'display:none' })
-  // #20 导出 Word：定稿与过程稿都可导出；未打开稿或正文为空时禁用（禁用按钮不触发悬停，提示同时写在外层占位上）。
+  // #20/#64 导出 Word：定稿与过程稿都可导出；勾选「本机预览版」按 font_fallback 替换缺失公文字体（仅本机看效果，非正式件）。
   const exportBtn = h('button', { type: 'button', class: 'gd-btn', 'data-act': 'export', title: exportTitle(null), 'aria-label': '导出 Word', disabled: true, onclick: () => exportDoc() }, ic('download'), '导出 Word')
-  const exportSlot = h('span', { class: 'gd-ctl-slot', 'data-slot': 'export', title: exportTitle(null) }, exportBtn)
+  const exportPreviewChk = h('input', { type: 'checkbox', 'data-act': 'export-preview', 'aria-label': '本机预览版', onchange: () => { state.exportPreview = exportPreviewChk.checked; renderExportBtn() } })
+  const exportPreviewLabel = h('label', { class: 'gd-export-preview', title: '勾选后导出「本机预览版」：按 layout.yaml font_fallback 用本机已有字体替代缺失的公文字体，仅供本机看效果，不是正式件' }, exportPreviewChk, '本机预览版')
+  const exportSlot = h('span', { class: 'gd-ctl-slot gd-export-slot', 'data-slot': 'export', title: exportTitle(null) }, exportBtn, exportPreviewLabel)
   const exportEl = h('div', { class: 'gd-export', 'data-role': 'export-result', role: 'status', style: 'display:none' })
   const historyEl = h('div', { class: 'gd-history', style: 'display:none' })
   const changesEl = h('div', { class: 'gd-changes', style: 'display:none' })
@@ -247,12 +256,25 @@ async function mountDesk(root, ctx) {
   // #22 换模型重写的两版并排面板：贴在所选段落下方（稿纸列内绝对定位），见 startRewrite。
   const rwPanel = h('div', { class: 'gd-rw', 'data-role': 'rewrite-panel', role: 'region', 'aria-label': '换模型重写', style: 'display:none' })
   const pageCol = h('div', { class: 'gd-page-col' }, exportEl, sampleEl, pptEl, historyEl, noToolsEl, changesEl, paperHost)
+  // #66 左栏折叠后的常驻边缘展开把手（空态下底栏隐藏时仍可一键展开）与稿纸底部实时状态栏。
+  const leftEdgeBtn = iconBtn('sidebar', '展开侧栏', { class: 'gd-left-edge', 'data-act': 'expand-left', title: '展开左侧文稿栏（⌘\\）', 'aria-expanded': 'false', onclick: () => toggleLeft(false) })
+  const footExpandBtn = h('button', { type: 'button', class: 'gd-foot-btn gd-foot-expand', 'data-act': 'foot-expand-left', title: '展开左侧文稿栏（⌘\\）', style: 'display:none', onclick: () => toggleLeft(false) }, ic('sidebar'), '侧栏')
+  const docStatsEl = h('span', { class: 'gd-doc-stats', 'data-role': 'doc-stats', 'aria-live': 'off' })
+  const readonlyBadge = h('span', { class: 'gd-foot-badge', 'data-role': 'readonly-badge', style: 'display:none' })
+  const focusBtnIc = ic('focus')
+  const focusBtnTx = h('span', { text: '专注' })
+  const focusBtn = h('button', { type: 'button', class: 'gd-foot-btn gd-focus-btn', 'data-act': 'toggle-focus', 'aria-pressed': 'false', title: '专注写作模式：同时收起左右栏（⌘⇧\\）', onclick: () => toggleFocus() }, focusBtnIc, focusBtnTx)
+  const paperFoot = h('div', { class: 'gd-paper-foot', 'data-role': 'paper-foot', style: 'display:none' },
+    h('div', { class: 'gd-paper-foot-l' }, footExpandBtn, docStatsEl),
+    h('div', { class: 'gd-paper-foot-r' }, readonlyBadge, focusBtn))
   const center = h('section', { class: 'gd-col gd-center', 'aria-label': '稿纸' },
     h('div', { class: 'gd-head gd-center-head gd-toolbar', role: 'toolbar', 'aria-label': '稿件工具' },
       h('div', { class: 'gd-tools' }, stageSel, saveBtn, histBtn, imgBtn, imgInput),
       h('div', { class: 'gd-doc-id' }, titleEl, renameBtn, stageTag, statusEl, gatesEl),
       h('div', { class: 'gd-tools' }, panelBtn, exportSlot, freezeBtn, archiveBtn, sampleBtn, pptBtn, forkBtn, settingsBtn)),
-    h('div', { class: 'gd-paper-wrap' }, pageCol))
+    leftEdgeBtn,
+    h('div', { class: 'gd-paper-wrap' }, pageCol),
+    paperFoot)
 
   // #15 谁来写这段稿；只列能调用本插件工具的 Agent（dsh 未安装时移除，原因写在 title）。
   const agentSel = h('select', { class: 'gd-select gd-agent', 'data-act': 'agent', 'aria-label': '执行 Agent', title: '执行 Agent', onchange: e => setAgent(e.target.value) })
@@ -300,11 +322,14 @@ async function mountDesk(root, ctx) {
   // #25 「核实」：核实清单、三种对照视图、自动校验、闸门、数据台账、领导意见。
   const tabVerify = h('button', { type: 'button', class: 'gd-tab', role: 'tab', 'data-tab': 'verify', 'aria-selected': 'false', onclick: () => setTab('verify') }, ic('check'), '核实')
   const verifySide = h('div', { class: 'gd-side-changes gd-side-verify', role: 'tabpanel', 'aria-label': '核实', 'data-role': 'verify-panel', style: 'display:none' })
+  // #66 输入区上方的公文快捷指令胶囊条：点击仅填入输入框并聚焦（不自动发送），未开稿或运行中禁用。
+  const promptBar = h('div', { class: 'gd-prompt-bar', 'data-role': 'prompt-bar', 'aria-label': '公文快捷指令' })
   const chatPane = h('div', { class: 'gd-chat-pane', role: 'tabpanel', 'aria-label': '对话' },
     h('div', { class: 'gd-head gd-chat-head' }, agentSel, roleBtn, roleClear, h('span', { class: 'gd-spacer' }), iconBtn('close', '收起对话面板', { 'data-act': 'close-panel', onclick: () => togglePanel(false) })),
     chatEl,
     state.status.el,
     h('div', { class: 'gd-composer-wrap' },
+      promptBar,
       h('div', { class: 'gd-composer' }, lostEl, quoteEl, chipsEl, input, attachInput,
         h('div', { class: 'gd-row gd-ctl' }, h('div', { class: 'gd-row gd-ctl-left' }, attachBtn, modelSlot, effortSlot), h('div', { class: 'gd-row' }, stopBtn, sendBtn))),
       composerHint))
@@ -336,7 +361,7 @@ async function mountDesk(root, ctx) {
       paperHost.className = 'gd-paper gd-paper-guide'
       paperHost.replaceChildren(box)
       g.node = box
-      g.stop = mountGuide(box, ctx, { h, errText, onNew: id => newFromGuide(id), onSettings: role => openSection(role), onDismiss: () => { g.forced = false; renderEmptyPaper(true) } })
+      g.stop = mountGuide(box, ctx, { h, errText, onNew: id => newFromGuide(id), onSettings: (role, opts) => openSection(role, opts), onDismiss: () => { g.forced = false; renderEmptyPaper(true) } })
     } else {
       g.node = h('div', { class: 'gd-paper-empty' }, '左侧选择一篇稿，或点「新建」。', h('br'),
         h('button', { type: 'button', class: 'gd-link', 'data-act': 'guide-open', title: '三步看清稿件仓库与文体、模型与出件环境、自有知识库接入', onclick: () => { g.forced = true; renderEmptyPaper(true) } }, '查看开箱引导'))
@@ -365,26 +390,88 @@ async function mountDesk(root, ctx) {
    * #60 打开设置并滚到某一栏（数据源 / 模型分工）。该栏自己的内容一画好（不再是「读取中」占位）就滚过去，
    * 不等后面的分区挂完（Hermes 运行时探测要几秒）；一直没等到才在全部挂完后再滚。
    */
-  async function openSection(role) {
+  async function openSection(role, opts) {
     const opening = openSettings()
     const sel = `[data-role="${role}"]`
+    const focusTarget = el => {
+      if (!opts?.focus || !el?.querySelector) return
+      if (opts.focus === 'preset-sample') {
+        const target = el.querySelector('[data-field="new-name"]') || el.querySelector('[data-act="preset-create-with-samples"]')
+        target?.scrollIntoView?.({ block: 'nearest' })
+        target?.focus?.()
+      } else if (opts.focus === 'local-folder') {
+        const card = el.querySelector('[data-type="fts"]')
+        card?.scrollIntoView?.({ block: 'nearest' })
+        const btn = card?.querySelector?.('[data-act="source-browse-dir"]') || el.querySelector('[data-act="source-add-fts"]')
+        btn?.focus?.()
+      }
+    }
     let done = false
     for (let i = 0; i < 80 && settings.open && !done; i++) {
       const el = settingsBody.querySelector(sel)
-      if (el && el.children.length > 1 && !el.querySelector(':scope > .gd-empty')) { el.scrollIntoView?.({ block: 'start' }); done = true } else await new Promise(r => setTimeout(r, 100))
+      if (el && el.children.length > 1 && !el.querySelector(':scope > .gd-empty')) { el.scrollIntoView?.({ block: 'start' }); focusTarget(el); done = true } else await new Promise(r => setTimeout(r, 100))
     }
     await opening
-    if (!done) settingsBody.querySelector(sel)?.scrollIntoView?.({ block: 'start' })
+    if (!done) {
+      const el = settingsBody.querySelector(sel)
+      el?.scrollIntoView?.({ block: 'start' })
+      focusTarget(el)
+    }
   }
 
   // ---------- panel & tabs ----------
   const narrowMq = window.matchMedia?.('(max-width: 1199px)')
   const panelShown = () => (narrowMq?.matches ? shell.classList.contains('panel-open') : !shell.classList.contains('panel-hidden'))
-  function togglePanel(force) {
+  state.leftHidden = (() => { try { return localStorage.getItem(LEFT_COLLAPSED_KEY) === '1' } catch { return false } })()
+  state.focusMode = false
+  state.focusPrev = null
+  const scheduleAnnoLayout = () => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (!state.disposed) state.anno?.relayout?.() })
+    else state.anno?.relayout?.()
+  }
+  function syncLayoutControls() {
+    shell.classList.toggle('left-hidden', Boolean(state.leftHidden))
+    shell.classList.toggle('focus-mode', Boolean(state.focusMode))
+    leftToggleBtn.setAttribute('aria-expanded', String(!state.leftHidden))
+    leftEdgeBtn.setAttribute('aria-expanded', String(!state.leftHidden))
+    footExpandBtn.style.display = state.leftHidden ? '' : 'none'
+    focusBtn.setAttribute('aria-pressed', String(Boolean(state.focusMode)))
+    focusBtn.classList.toggle('active', Boolean(state.focusMode))
+    focusBtn.title = state.focusMode ? '退出专注模式，恢复侧栏（⌘⇧\\）' : '专注写作模式：同时收起左右栏（⌘⇧\\）'
+    focusBtnIc.innerHTML = ICONS[state.focusMode ? 'unfocus' : 'focus'] || ''
+    focusBtnTx.textContent = state.focusMode ? '退出专注' : '专注'
+  }
+  function toggleLeft(force, { persist = true, keepFocus = false } = {}) {
+    const hide = force === undefined ? !state.leftHidden : Boolean(force)
+    state.leftHidden = hide
+    if (persist) { try { localStorage.setItem(LEFT_COLLAPSED_KEY, hide ? '1' : '0') } catch { /* 存储不可用时忽略 */ } }
+    if (!hide && !keepFocus && state.focusMode) { state.focusMode = false; state.focusPrev = null }
+    syncLayoutControls()
+    scheduleAnnoLayout()
+  }
+  function togglePanel(force, { keepFocus = false } = {}) {
     const show = force === undefined ? !panelShown() : Boolean(force)
     if (narrowMq?.matches) shell.classList.toggle('panel-open', show)
     else shell.classList.toggle('panel-hidden', !show)
     panelBtn.setAttribute('aria-expanded', String(panelShown()))
+    if (show && !keepFocus && state.focusMode) { state.focusMode = false; state.focusPrev = null; syncLayoutControls() }
+    scheduleAnnoLayout()
+  }
+  function toggleFocus(force) {
+    const on = force === undefined ? !state.focusMode : Boolean(force)
+    if (on) {
+      if (!state.focusMode) state.focusPrev = { leftHidden: Boolean(state.leftHidden), panelOpen: panelShown() }
+      state.focusMode = true
+      toggleLeft(true, { persist: false, keepFocus: true })
+      togglePanel(false, { keepFocus: true })
+      return
+    }
+    const prev = state.focusPrev
+    state.focusMode = false
+    state.focusPrev = null
+    const restoreBoth = !prev || (prev.leftHidden && !prev.panelOpen)
+    toggleLeft(restoreBoth ? false : prev.leftHidden, { persist: false, keepFocus: true })
+    togglePanel(restoreBoth ? !narrowMq?.matches : prev.panelOpen, { keepFocus: true })
   }
   // ---------- #39 settings drawer ----------
   // 每次打开现挂四分区、关闭即卸载（调各分区返回的 stop）并清空：同一时刻工作台里至多一份设置在挂，
@@ -446,6 +533,7 @@ async function mountDesk(root, ctx) {
   const onMq = () => panelBtn.setAttribute('aria-expanded', String(panelShown()))
   narrowMq?.addEventListener?.('change', onMq)
   onMq()
+  syncLayoutControls()
   function setTab(tab) {
     // 一个对话框：右栏只有对话，旧入口（tab 取什么值都一样）一律落在对话上。
     void tab
@@ -455,16 +543,132 @@ async function mountDesk(root, ctx) {
   // setStage/freeze 走 keepChat 不重画，写阶段会过期；阶段看顶部工具条。保留 gd-empty 类：addMsg 据此清空空态。
   function greet(text, attrs = {}) {
     const m = state.doc?.meta
+    const slot = h('div', { class: 'gd-greet-prompts', 'data-role': 'greet-prompts', 'aria-label': '推荐快捷指令' })
+    state.fillGreetPrompts?.(slot)
     return h('div', { class: 'gd-empty gd-greet', ...attrs },
+      h('div', { class: 'gd-greet-badge', 'aria-hidden': 'true' }, ic('spark')),
       h('div', { class: 'gd-greet-t', text: '有什么我可以帮你的？' }),
       m ? h('div', { class: 'gd-ref', title: m.title }, h('span', { class: 'gd-ref-ic' }, ic('doc')),
         h('span', { class: 'gd-ref-tx' }, h('span', { class: 'gd-ref-n', text: m.title }), h('span', { class: 'gd-ref-k', text: '文稿' }))) : null,
-      h('div', { class: 'gd-greet-s', text }))
+      h('div', { class: 'gd-greet-s', text }),
+      slot)
   }
   chatEl.append(greet('打开文稿后，在这里提修改要求。助手只提交「修改」，接受与否由你定。'))
 
+  // ---------- #66 实时稿件统计与公文快捷指令 ----------
+  const currentBodyText = () => (typeof state.liveBody === 'string' && state.liveBodyFor === state.id ? state.liveBody : (state.doc?.body ?? ''))
+  function renderStatsNow(markdown) {
+    clearTimeout(state.statsTimer)
+    state.statsTimer = null
+    if (!state.id || !state.doc) {
+      state.liveBody = null
+      state.liveBodyFor = ''
+      state.lastDocEmpty = null
+      paperFoot.style.display = 'none'
+      docStatsEl.textContent = ''
+      docStatsEl.title = ''
+      readonlyBadge.style.display = 'none'
+      readonlyBadge.textContent = ''
+      return
+    }
+    const md = typeof markdown === 'string' ? markdown : currentBodyText()
+    state.liveBody = md
+    state.liveBodyFor = state.id
+    const stats = countDocStats(md)
+    paperFoot.style.display = ''
+    docStatsEl.textContent = formatStatsText(stats)
+    docStatsEl.title = formatStatsTitle(stats)
+    const st = state.doc.meta?.stage
+    const isFrozen = st === 'frozen' || st === 'archived'
+    readonlyBadge.style.display = isFrozen ? '' : 'none'
+    readonlyBadge.className = `gd-foot-badge ${st === 'archived' ? 'archived' : ''}`.trim()
+    readonlyBadge.textContent = st === 'archived' ? '只读 · 已归档' : isFrozen ? '只读 · 已定稿' : ''
+    const prevEmpty = state.lastDocEmpty
+    state.lastDocEmpty = stats.empty
+    if (prevEmpty !== null && prevEmpty !== stats.empty) syncPrompts()
+  }
+  state.renderStats = (markdown, { debounce = false } = {}) => {
+    clearTimeout(state.statsTimer)
+    if (debounce && state.id && state.doc) {
+      if (typeof markdown === 'string') { state.liveBody = markdown; state.liveBodyFor = state.id }
+      state.statsTimer = setTimeout(() => { if (!state.disposed) renderStatsNow(markdown) }, STATS_DEBOUNCE_MS)
+      return
+    }
+    renderStatsNow(markdown)
+  }
+  function fillComposerPrompt(promptText) {
+    if (!state.id || !state.doc || state.running || input.disabled) return
+    const res = applyPromptText(input.value, promptText)
+    if (res.changed) {
+      input.value = res.value
+      recordComposer()
+    }
+    input.focus?.()
+    try { const end = input.value.length; input.setSelectionRange?.(end, end) } catch { /* 忽略不支持选区的环境 */ }
+  }
+  function promptContext() {
+    const m = state.doc?.meta
+    const preset = m?.preset || 'blank'
+    const presetName = state.presetNames?.[preset] || [...(presetSel.options || [])].find(o => o.value === preset)?.textContent || ''
+    return { stage: m?.stage || 'draft', preset, presetName, empty: !String(currentBodyText()).trim() }
+  }
+  function fillPromptSlot(slot, surface) {
+    if (!slot) return
+    const hasDoc = Boolean(state.id && state.doc)
+    if (surface === 'greet' && !hasDoc) {
+      if (slot.dataset) slot.dataset.promptSig = ''
+      slot.style.display = 'none'
+      slot.replaceChildren()
+      return
+    }
+    const disabled = !hasDoc || Boolean(state.running) || Boolean(input.disabled)
+    const pctx = hasDoc ? promptContext() : { stage: 'draft', preset: '', presetName: '', empty: true }
+    const sig = `${surface}|${hasDoc ? 1 : 0}|${disabled ? 1 : 0}|${pctx.stage}|${pctx.preset}|${pctx.presetName}|${pctx.empty ? 1 : 0}`
+    if (slot.dataset?.promptSig === sig) return
+    if (slot.dataset) slot.dataset.promptSig = sig
+    slot.style.display = ''
+    const lockTip = !hasDoc ? '先在左侧打开或新建一篇文稿' : '助手正在运行，请稍候'
+    const items = quickPrompts({ ...pctx, surface })
+    if (surface === 'greet') {
+      slot.replaceChildren(...items.map(it => h('button', {
+        type: 'button',
+        class: 'gd-greet-chip',
+        'data-act': 'quick-prompt',
+        'data-surface': 'greet',
+        'data-prompt-id': it.id,
+        disabled,
+        title: disabled ? lockTip : `${it.prompt}\n（点击填入输入框，不自动发送）`,
+        onclick: () => fillComposerPrompt(it.prompt),
+      }, h('span', { class: 'gd-greet-chip-t', text: it.label }), h('span', { class: 'gd-greet-chip-d', text: it.desc }))))
+      return
+    }
+    slot.replaceChildren(...items.map(it => h('button', {
+      type: 'button',
+      class: 'gd-prompt-chip',
+      'data-act': 'quick-prompt',
+      'data-surface': 'bar',
+      'data-prompt-id': it.id,
+      disabled,
+      title: disabled ? lockTip : `${it.desc}（点击填入输入框，不自动发送）`,
+      onclick: () => fillComposerPrompt(it.prompt),
+    }, it.label)))
+  }
+  state.fillGreetPrompts = slot => fillPromptSlot(slot, 'greet')
+  function syncPrompts() {
+    fillPromptSlot(promptBar, 'bar')
+    chatEl.querySelectorAll('.gd-greet-prompts').forEach(slot => fillPromptSlot(slot, 'greet'))
+  }
+  state.syncPrompts = syncPrompts
+  syncPrompts()
+
   const onKey = e => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save() }
+    else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing && (e.key === '\\' || e.code === 'Backslash')) {
+      if (settings.open || root.querySelector('.gd-modal-mask')) return
+      e.preventDefault()
+      if (e.shiftKey) toggleFocus()
+      else toggleLeft()
+    }
     else if (e.key === 'Escape' && settings.open) { e.preventDefault(); requestCloseSettings() } // #39；#46 有未保存修改时两步关
   }
   window.addEventListener('keydown', onKey)
@@ -587,6 +791,9 @@ async function mountDesk(root, ctx) {
     setRunning(false)
     renderChanges()
     renderNoTools()
+    if (paperHost?.dataset) delete paperHost.dataset.stage
+    state.renderStats?.(null)
+    state.syncPrompts?.()
     loadVerify()
     loadContext()
     chatEl.replaceChildren(greet('打开文稿后，在这里提修改要求。助手只提交「修改」，接受与否由你定。'))
@@ -730,6 +937,10 @@ async function mountDesk(root, ctx) {
     sendBtn.disabled = state.running
     attachBtn.style.display = frozen ? 'none' : ''
     attachBtn.disabled = state.running
+    if (paperHost?.dataset) paperHost.dataset.stage = m.stage || ''
+    const useLive = Boolean(state.dirty && state.liveBodyFor === m.id)
+    state.renderStats?.(useLive ? undefined : d.body, { debounce: Boolean(useLive && state.statsTimer) })
+    state.syncPrompts?.()
     // #29 定稿 / 归档稿的对话不带附件：从输入框移出，但在输入区明示移出了哪些（不静默丢）；文字保留。
     if (frozen && state.attachments.length) {
       state.frozenDropped = { id: state.id, names: state.attachments.files.map(f => f.name) }
@@ -773,13 +984,17 @@ async function mountDesk(root, ctx) {
     const d = state.doc
     const frozen = d.meta.stage === 'frozen' || d.meta.stage === 'archived'
     paperHost.className = `gd-paper ${frozen ? 'frozen' : ''}`
+    if (paperHost?.dataset) paperHost.dataset.stage = d.meta.stage || ''
+    state.liveBody = d.body
+    state.liveBodyFor = d.meta.id
     paperHost.replaceChildren()
     try {
-      const paper = await createPaper(paperHost, { markdown: d.body, readonly: frozen, onChange: dirty => { if (state.paper === paper) { state.dirty = dirty; renderHeader() } }, ...(state.paperExtra?.(d, frozen) || {}) })
+      const paper = await createPaper(paperHost, { markdown: d.body, readonly: frozen, onChange: (dirty, md) => { if (state.paper === paper) { state.dirty = dirty; state.renderStats?.(md, { debounce: true }); renderHeader() } }, ...(state.paperExtra?.(d, frozen) || {}) })
       // #34 建稿纸期间又换了稿：这张是旧稿的，销毁、不挂到 state.paper（否则保存会把旧稿正文写进新稿）。
       if (state.doc !== d) { paper?.destroy(); return }
       state.paper = paper
       state.paperFor = d.meta.id
+      state.renderStats?.(typeof paper.getMarkdown === 'function' ? paper.getMarkdown() : d.body)
     } catch (e) {
       if (state.doc !== d) return
       paperHost.replaceChildren(h('div', { class: 'gd-paper-empty', text: `稿纸加载失败：${errText(e)}` }))
@@ -1117,24 +1332,30 @@ async function mountDesk(root, ctx) {
 
   // ---------- #20 导出 Word ----------
   function renderExportBtn() {
-    const opts = { exporting: state.exporting }
+    const opts = { exporting: state.exporting, previewFonts: Boolean(state.exportPreview) }
     const t = exportTitle(state.doc, opts)
-    exportBtn.disabled = Boolean(exportBlocked(state.doc, opts))
+    const blocked = Boolean(exportBlocked(state.doc, opts))
+    exportBtn.disabled = blocked
+    exportPreviewChk.disabled = state.exporting || !state.doc?.meta
     exportBtn.title = t
     exportSlot.title = t
-    exportBtn.lastChild.textContent = state.exporting ? '导出中…' : '导出 Word'
+    exportBtn.lastChild.textContent = state.exporting ? '导出中…' : (state.exportPreview ? '导出预览版' : '导出 Word')
   }
   async function exportDoc() {
     if (state.exporting || exportBlocked(state.doc)) return
     const id = state.id
+    const previewFonts = Boolean(state.exportPreview)
     state.exporting = true
     renderExportBtn()
     try {
       if (state.dirty) await save()
       if (state.dirty) throw new Error('正文未能保存，未导出')
       const res = await runExport(ctx, id, {
+        previewFonts,
         isDisposed: () => state.disposed,
-        onStart: start => ctx.ui.notify(start.draft ? '当前稿尚未定稿，导出为过程稿；正在排版并校验…' : '正在按统一版式出 Word 并校验…', 'info'),
+        onStart: start => ctx.ui.notify(previewFonts
+          ? (start.draft ? '当前稿尚未定稿，正在导出过程稿的本机预览版…' : '正在按本机字体回退表导出预览版 Word…')
+          : (start.draft ? '当前稿尚未定稿，导出为过程稿；正在排版并校验…' : '正在按统一版式出 Word 并校验…'), 'info'),
       })
       if (!res) return
       let downloaded = ''
@@ -1209,6 +1430,7 @@ async function mountDesk(root, ctx) {
     renderEffort()
     // #35 运行态条：开始计时 / 收尾（显示结果后自动隐藏）。
     state.status?.running(on)
+    state.syncPrompts?.()
   }
 
   // #15 每个 Agent 在本稿各有一条会话；这里显示当前所选 Agent 那条的历史（只读，不改绑定）。
@@ -2764,6 +2986,7 @@ async function mountDesk(root, ctx) {
       presetSel.replaceChildren(...out.items.map(p => h('option', { value: p.id, text: p.name })))
       presetSel.value = out.items.some(p => p.id === saved) ? saved : 'blank'
       state.presetNames = Object.fromEntries(out.items.map(p => [p.id, p.name]))
+      state.syncPrompts?.()
     } catch (e) { presetSel.title = `读不到文体预设：${errText(e)}` }
   }
   /** 拼「引用内容」（context.preview，与 chat.prepare 同一份拼装），按当前的临时取消。 */
@@ -3049,6 +3272,7 @@ async function mountDesk(root, ctx) {
     state.disposed = true
     await closeSettings() // #39 抽屉开着时卸掉其中的四分区
     clearTimeout(state.ctxTimer)
+    clearTimeout(state.statsTimer)
     narrowMq?.removeEventListener?.('change', onMq)
     pageDoc.removeEventListener('selectionchange', onSel)
     paperWrap?.removeEventListener('scroll', hideRwBar)

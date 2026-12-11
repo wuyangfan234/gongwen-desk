@@ -1,14 +1,20 @@
-// 第 5 期出件（#20）：稿件 draft.md + 仓库根 layout.yaml → scripts/export 三个 Python 脚本 → 稿件 out/。
-// 排版只由 layout.yaml 与脚本决定，不经模型；同稿同配置的 .docx 逐字节一致。
+// 第 5 期出件（#20）与 #64 纯 Node 出件底座：
+// 稿件 draft.md + 仓库根 layout.yaml → 纯 Node 排版（docx-gen.mjs）+ XML 校验（docx-verify.mjs）+ 写作说明（notes.mjs）→ 稿件 out/。
+// 零 Python / 零外部依赖开箱即用；排版只由 layout.yaml 与确定性脚本决定，不经模型；同稿同配置的 .docx 逐字节一致。
 import { execFile } from 'node:child_process'
 import { existsSync, statSync, readdirSync, realpathSync } from 'node:fs'
-import { readFile, stat, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, delimiter, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import { DeskError } from './repo.mjs'
 import { slugify } from './text.mjs'
+import { generateDocx, ExportError } from './docx-gen.mjs'
+import { verifyDocx } from './docx-verify.mjs'
+import { writeNotes } from './notes.mjs'
+import { loadLayout, fontReport } from './export-layout.mjs'
+import { detectFonts, fontInstallHint } from './fonts.mjs'
 
 /**
  * #58 出件解释器不再写死：按 pythonCandidates 的顺序逐个探测，取第一个「Python ≥3.9 且能 import docx 与 yaml」的。
@@ -23,13 +29,14 @@ export const PYTHON_PROBE_MS = 15000
 export const DOWNLOAD_MAX_BYTES = 1300000
 export const NOTES_NAME = '写作说明.md'
 export const CHECK_NAME = '校验.json'
+export const PREVIEW_CHECK_NAME = '校验-本机预览.json'
 const DOCX_NAME_RE = /^[^/\\\0]{1,60}\.docx$/
 
-/** 找插件根目录（含 layout.yaml 与 scripts/export/md2docx.py）：dist/server.mjs 与 src/server/*.mjs 都能找到。 */
+/** 找插件根目录（含 layout.yaml）：dist/server.mjs 与 src/server/*.mjs 都能找到。 */
 export function findPluginRoot(start = import.meta.url) {
   let dir = dirname(fileURLToPath(start))
   for (let i = 0; i < 5; i++) {
-    if (existsSync(join(dir, 'layout.yaml')) && existsSync(join(dir, 'scripts', 'export', 'md2docx.py'))) return dir
+    if (existsSync(join(dir, 'layout.yaml'))) return dir
     const up = dirname(dir)
     if (up === dir) break
     dir = up
@@ -37,8 +44,13 @@ export function findPluginRoot(start = import.meta.url) {
   return ''
 }
 
-/** 出件文件名：稿件标题按稿件 ID 同一规则清洗，后缀 .docx。 */
-export const docxNameOf = title => `${slugify(title || '未命名稿')}.docx`
+/** 出件文件名：稿件标题按稿件 ID 同一规则清洗，后缀 .docx；本机预览版附加「-本机预览」避免覆盖正式件。 */
+export function docxNameOf(title, { previewFonts = false } = {}) {
+  const base = slugify(title || '未命名稿')
+  if (!previewFonts) return `${base}.docx`
+  const suffix = '-本机预览'
+  return `${base.slice(0, Math.max(1, 60 - suffix.length))}${suffix}.docx`
+}
 
 export function pyEnv() {
   return {
@@ -247,26 +259,47 @@ export function verifySummary(res) {
 }
 
 /**
- * 出件主流程。冻结稿照常出件（R5：产物可随时从冻结稿重新生成）：只写稿件 out/，不改 draft.md、meta.yaml，
- * 提交也只含 out/。整个过程持有仓库写锁，出件期间正文不会被并发保存改掉。
+ * #64 纯 Node 版式字体检查（供 env.info 复用，不依赖 Python 与 fc-list）。
+ * 返回与 fonts.py 对齐的结构：{ checked, method, installed, missing, hint, note? }。
  */
-/** 出件前取解释器：探测不到就抛带安装指引的 export_failed；中止时抛「出件已中止」。 */
-async function exportPython({ python, dataDir, signal, pythonProbe = {} }) {
-  const found = await detectExportPython({ ...pythonProbe, explicit: python, dataDir, signal })
-  if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
-  if (!found.ok) throw noPythonError(found, { dataDir })
-  return found.path
+export async function checkFontsForEnv(layoutPath, { preset = '', detection = null, platform = process.platform } = {}) {
+  try {
+    const layout = await loadLayout(layoutPath, preset)
+    const det = detection || await detectFonts({ platform })
+    if (!det.families) {
+      return { checked: false, method: '', installed: [], missing: [], hint: '', note: '本机无法检测字体（没有 fc-list，系统字体目录也读不到）' }
+    }
+    const rows = fontReport(layout, det.families)
+    const installed = rows.filter(x => x.installed).map(x => String(x.name).slice(0, 80)).slice(0, 20)
+    const missing = rows.filter(x => x.installed === false).map(x => ({
+      name: String(x.name).slice(0, 80),
+      ...(x.preview ? { preview: String(x.preview).slice(0, 80) } : {}),
+    })).slice(0, 20)
+    return {
+      checked: true,
+      method: String(det.method || '').slice(0, 200),
+      installed,
+      missing,
+      hint: missing.length ? fontInstallHint(platform) : '',
+    }
+  } catch (error) {
+    return { checked: false, method: '', installed: [], missing: [], hint: '', note: `字体检查失败：${String(error?.message || error)}`.slice(0, 300) }
+  }
 }
-/** 脚本因解释器本身出错（找不到 / 缺模块）时清缓存，下一次重新探测。 */
-const pyBroken = r => (r.error && r.error.code === 'ENOENT') || /ModuleNotFoundError|No module named/.test(r.stderr)
 
-export async function exportDocx(repo, id, { preset, pluginRoot = findPluginRoot(), python = '', dataDir = '', pythonProbe = {}, signal } = {}) {
-  if (!pluginRoot) throw new DeskError('internal_error', '找不到出件脚本（插件目录缺 layout.yaml 或 scripts/export）')
+/**
+ * 出件主流程（#64 纯 Node，零 Python 依赖）。冻结稿照常出件（R5：产物可随时从冻结稿重新生成）：
+ * 只写稿件 out/，不改 draft.md、meta.yaml，提交也只含 out/。整个过程持有仓库写锁，出件期间正文不会被并发保存改掉。
+ * python / pythonProbe 参数保留为兼容签名，但不再依赖外部 Python 解释器。
+ */
+export async function exportDocx(repo, id, { preset, previewFonts = false, pluginRoot = findPluginRoot(), python = '', dataDir = '', pythonProbe = {}, haveFonts = 'detect', beforeExport, signal } = {}) {
+  void python; void dataDir; void pythonProbe
+  if (!pluginRoot || !existsSync(join(pluginRoot, 'layout.yaml'))) throw new DeskError('internal_error', '找不到出件版式配置（插件目录缺 layout.yaml）')
+  if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
   await repo.ensure()
-  python = await exportPython({ python, dataDir, signal, pythonProbe })
   const layout = join(pluginRoot, 'layout.yaml')
-  const scripts = join(pluginRoot, 'scripts', 'export')
   return repo.exclusive(async () => {
+    if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
     const meta = await repo.readMeta(id)
     const view = repo.view(meta, id)
     const dir = repo.dirOf(id)
@@ -275,53 +308,89 @@ export async function exportDocx(repo, id, { preset, pluginRoot = findPluginRoot
     const presets = await layoutPresets(layout)
     if (preset && !presets.includes(preset)) throw new DeskError('invalid_input', `版式里没有文体「${preset}」，可用：${presets.join('、') || '（无）'}`)
     const usePreset = preset || (presets.includes(view.preset) ? view.preset : '')
-    const presetArgs = usePreset ? ['--preset', usePreset] : []
-    const name = docxNameOf(view.title)
+    const isPreview = Boolean(previewFonts)
+    const name = docxNameOf(view.title, { previewFonts: isPreview })
+    const checkName = isPreview ? PREVIEW_CHECK_NAME : CHECK_NAME
     const outDir = join(dir, 'out')
     await mkdir(outDir, { recursive: true })
     const draft = join(dir, 'draft.md')
     const docx = join(outDir, name)
 
-    const made = await runPy(python, join(scripts, 'md2docx.py'), ['--in', draft, '--layout', layout, '--out', docx, '--doc-dir', dir, '--json', ...presetArgs], { signal })
-    if (made.code !== 0) { if (pyBroken(made)) resetPythonCache(); throw new DeskError('export_failed', humanErr(made, '排版失败', python)) }
+    if (typeof beforeExport === 'function') {
+      await beforeExport({ signal, id })
+      if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
+    }
+
     let produced
-    try { produced = JSON.parse(made.stdout.trim().split('\n').pop()) } catch { throw new DeskError('export_failed', '排版脚本没有返回结果') }
+    try {
+      produced = await generateDocx({
+        mdPath: draft, layoutPath: layout, preset: usePreset, docDir: dir, outPath: docx,
+        previewFonts: isPreview, haveFonts, signal,
+      })
+    } catch (error) {
+      if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
+      const msg = error instanceof ExportError ? error.message : String(error?.message || error)
+      throw new DeskError('export_failed', msg.slice(0, 600))
+    }
 
-    const checked = await runPy(python, join(scripts, 'verify_docx.py'), ['--docx', docx, '--layout', layout, '--md', draft, '--json', '--out-json', join(outDir, CHECK_NAME), ...presetArgs], { signal })
-    if (checked.code !== 0 && checked.code !== 1) throw new DeskError('export_failed', humanErr(checked, 'XML 校验无法进行', python))
-    let verify
-    try { verify = verifySummary(JSON.parse(checked.stdout)) } catch { throw new DeskError('export_failed', 'XML 校验没有返回结果') }
+    let checkedRaw
+    try {
+      // #64 正式件校验独立读取落盘 .docx 与 layout.yaml，与 docx-gen.mjs 完全解耦；本机预览版按替换后的有效版式校验且写入独立 JSON
+      const verifyOpts = isPreview
+        ? { layoutObj: produced.effective_layout, mdPath: draft, haveFonts, signal }
+        : { layoutPath: layout, preset: usePreset, mdPath: draft, haveFonts, signal }
+      checkedRaw = await verifyDocx(docx, verifyOpts)
+      await writeFile(join(outDir, checkName), JSON.stringify(checkedRaw, null, 2), 'utf8')
+    } catch (error) {
+      if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
+      throw new DeskError('export_failed', `XML 校验无法进行：${String(error?.message || error)}`.slice(0, 600))
+    }
+    const verify = verifySummary(checkedRaw)
 
-    const noted = await runPy(python, join(scripts, 'notes.py'), ['--dir', dir, '--out', join(outDir, NOTES_NAME), `--title=${view.title}`], { signal })
-    if (noted.code !== 0) throw new DeskError('export_failed', humanErr(noted, '写作说明生成失败', python))
+    try {
+      await writeNotes(dir, { outPath: join(outDir, NOTES_NAME), title: view.title })
+    } catch (error) {
+      if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
+      throw new DeskError('export_failed', `写作说明生成失败：${String(error?.message || error)}`.slice(0, 600))
+    }
 
+    if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
     const frozen = view.stage === 'frozen' || view.stage === 'archived'
     const rel = `${repo.relOf(id)}/out`
-    const commit = await repo.commit([rel], `出件：${view.title} → out/${name}${frozen ? '' : '（过程稿）'}`)
+    const commit = await repo.commit([rel], `出件：${view.title} → out/${name}${isPreview ? '（本机预览版）' : ''}${frozen ? '' : '（过程稿）'}`)
     const bytes = (await stat(docx)).size
-    const warnings = made.stderr.split('\n').map(s => s.trim()).filter(s => /^【/.test(s)).slice(0, 20).map(s => s.slice(0, 300))
+    const warnings = (produced.all_warnings || []).map(s => String(s).trim()).filter(s => /^【/.test(s)).slice(0, 20).map(s => s.slice(0, 300))
+    const fontSubs = isPreview && produced.font_substitutions
+      ? Object.entries(produced.font_substitutions).sort(([a], [b]) => a.localeCompare(b)).slice(0, 20).map(([from, to]) => ({ from: String(from).slice(0, 80), to: String(to).slice(0, 80) }))
+      : []
     return {
       doc_id: id, name, file: `out/${name}`, path: docx, bytes, sha256: String(produced.sha256 || ''),
-      notes: `out/${NOTES_NAME}`, check: `out/${CHECK_NAME}`, preset: usePreset, stage: view.stage, draft: !frozen,
+      notes: `out/${NOTES_NAME}`, check: `out/${checkName}`, preset: usePreset, stage: view.stage, draft: !frozen,
       commit, downloadable: bytes <= DOWNLOAD_MAX_BYTES, verify, warnings,
+      preview_fonts: isPreview,
+      ...(fontSubs.length ? { font_substitutions: fontSubs } : {}),
     }
   })
 }
 
-/** 只生成写作说明（来源清单 + 待核定事项），写 out/写作说明.md 并提交；冻结稿同样允许。 */
+/** 只生成写作说明（来源清单 + 待核定事项，#64 纯 Node 零 Python 依赖），写 out/写作说明.md 并提交；冻结稿同样允许。 */
 export async function exportNotes(repo, id, { pluginRoot = findPluginRoot(), python = '', dataDir = '', pythonProbe = {}, signal } = {}) {
-  if (!pluginRoot) throw new DeskError('internal_error', '找不到出件脚本（插件目录缺 scripts/export）')
+  void pluginRoot; void python; void dataDir; void pythonProbe
+  if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
   await repo.ensure()
-  python = await exportPython({ python, dataDir, signal, pythonProbe })
   return repo.exclusive(async () => {
+    if (signal?.aborted) throw new DeskError('export_failed', '出件已中止')
     const view = repo.view(await repo.readMeta(id), id)
     const dir = repo.dirOf(id)
     const out = join(dir, 'out', NOTES_NAME)
-    await mkdir(dirname(out), { recursive: true })
-    const r = await runPy(python, join(pluginRoot, 'scripts', 'export', 'notes.py'), ['--dir', dir, '--out', out, `--title=${view.title}`], { signal, timeout: 30000 })
-    if (r.code !== 0) { if (pyBroken(r)) resetPythonCache(); throw new DeskError('export_failed', humanErr(r, '写作说明生成失败', python)) }
+    let markdown
+    try {
+      const res = await writeNotes(dir, { outPath: out, title: view.title })
+      markdown = res.markdown
+    } catch (error) {
+      throw new DeskError('export_failed', `写作说明生成失败：${String(error?.message || error)}`.slice(0, 600))
+    }
     const commit = await repo.commit([`${repo.relOf(id)}/out`], `写作说明：${view.title}`)
-    const markdown = await readFile(out, 'utf8')
     return { path: `out/${NOTES_NAME}`, commit, markdown: markdown.slice(0, 200000) }
   })
 }

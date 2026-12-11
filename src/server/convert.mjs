@@ -1,12 +1,11 @@
-// #58 内置文档转换：把导入 / 附件 / 范文的原件转成 Markdown，不再强依赖 anydoc。
+// #58/#64 内置文档转换：把导入 / 附件 / 范文的原件转成 Markdown，零外部依赖开箱即用。
 //
 // 分层：
 // 1. 内置（纯 Node，零外部命令）：.docx .xlsx .pptx .odt（zip + XML，node:zlib 解压）、.rtf、.md .markdown .txt .csv。
 //    内置解析失败（文件损坏、加密、非标准变体）时，若本机装了 anydoc 再试一次，仍失败就报中文原因。
-// 2. 外部工具（按顺序找本机已有的，第一个成功的为准）：
-//    .pdf  anydoc → pdftotext（poppler）→ Python 的 fitz / pdfplumber / pypdf（探测到的解释器）
-//    .doc  anydoc → textutil（macOS 自带）→ antiword → catdoc → LibreOffice（soffice）
-//    全不可用时报「装哪个工具 / 怎么另存」的中文指引。
+// 2. .pdf / .doc：本机装有外部增强工具（anydoc / pdftotext / Python PDF 库 / textutil / antiword / catdoc / LibreOffice）
+//    时优先使用（支持 OCR 或复杂排版）；无外部工具或外部工具失败时自动走内置纯 JS 解析（unpdf / OLE2 CFB），
+//    零外部依赖环境下独立可用。
 // 所有子进程与解压都挂 AbortSignal：中止时杀子进程、立即抛 AbortError，不再试下一个工具。
 // extractPlainText 给 P3A 的本地多格式全文索引复用（同一套解析，去掉 Markdown 标记）。
 import { execFile } from 'node:child_process'
@@ -14,25 +13,24 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, writeFile, readFile, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inflateRaw } from 'node:zlib'
-import { promisify } from 'node:util'
 import { pythonCandidates, findCommand } from './export.mjs'
+import { openZip, parseXml, decodeEntities, ZIP_PART_MAX } from './zip-util.mjs'
+import { extractPdfText } from './pdf-extract.mjs'
+import { extractDocMarkdown } from './doc-extract.mjs'
 
-const inflateRawAsync = promisify(inflateRaw)
+export { openZip, parseXml, decodeEntities, ZIP_PART_MAX }
 
 /** 内置能转的扩展名（不需要任何外部命令）。 */
 export const BUILTIN_EXTS = ['docx', 'xlsx', 'pptx', 'odt', 'rtf', 'md', 'markdown', 'txt', 'csv']
 /** 文本类：直接解码（UTF-8 / 带 BOM 的 UTF-16 / 不是 UTF-8 时按 GB18030）。 */
 export const TEXT_EXTS = ['md', 'markdown', 'txt']
-/** 需要外部工具的格式及候选工具（顺序即优先级）。 */
+/** 可选外部增强工具链（顺序即优先级）；未安装时自动回退内置纯 JS 解析器。 */
 export const TOOL_CHAIN = {
   pdf: ['anydoc', 'pdftotext', 'python'],
   doc: ['anydoc', 'textutil', 'antiword', 'catdoc', 'soffice'],
 }
 /** 单个外部工具的时限（与旧 anydoc 调用一致）。 */
 export const TOOL_TIMEOUT_MS = 100000
-/** 解压后单个 zip 部件的上限：防 zip 炸弹（1.4MB 的原件解出 64MB 已远超正常文档）。 */
-export const ZIP_PART_MAX = 64 * 1024 * 1024
 /** 表格类输出上限：每张表最多行数（超出注明省略）。 */
 export const TABLE_ROWS_MAX = 2000
 /** 每张表最多列数。 */
@@ -43,96 +41,7 @@ export const extOf = name => (/\.([A-Za-z0-9]{1,8})$/.exec(String(name || ''))?.
 const abortError = () => { const e = new Error('转换已中止'); e.name = 'AbortError'; return e }
 const checkAbort = signal => { if (signal?.aborted) throw abortError() }
 
-// ---------------------------------------------------------------- zip
-/**
- * 读 zip 中央目录，返回 { names, read(name) → Promise<Buffer> }。只支持存储（0）与 deflate（8）；
- * 加密或结构损坏抛中文错误。read 解压异步进行，中止时尽快抛出。
- */
-export function openZip(buffer, { signal } = {}) {
-  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
-  if (buf.length < 22 || buf.readUInt32LE(0) !== 0x04034b50) throw new Error('不是有效的 zip 文档（文件头不对，可能已损坏或不是这个格式）')
-  let eocd = -1
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65557); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
-  }
-  if (eocd < 0) throw new Error('zip 结构损坏（找不到目录区）')
-  const count = buf.readUInt16LE(eocd + 10)
-  let p = buf.readUInt32LE(eocd + 16)
-  const entries = new Map()
-  for (let i = 0; i < count; i++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new Error('zip 结构损坏（目录项不完整）')
-    const flags = buf.readUInt16LE(p + 8)
-    const method = buf.readUInt16LE(p + 10)
-    const csize = buf.readUInt32LE(p + 20)
-    const usize = buf.readUInt32LE(p + 24)
-    const nlen = buf.readUInt16LE(p + 28), xlen = buf.readUInt16LE(p + 30), clen = buf.readUInt16LE(p + 32)
-    const local = buf.readUInt32LE(p + 42)
-    const name = buf.toString(flags & 0x800 ? 'utf8' : 'latin1', p + 46, p + 46 + nlen)
-    entries.set(name, { flags, method, csize, usize, local })
-    p += 46 + nlen + xlen + clen
-  }
-  return {
-    names: [...entries.keys()],
-    has: name => entries.has(name),
-    async read(name) {
-      checkAbort(signal)
-      const e = entries.get(name)
-      if (!e) throw new Error(`文档缺少部件 ${name}`)
-      if (e.flags & 1) throw new Error('文档已加密，请先在 Word / WPS 里取消密码再导入')
-      if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50) throw new Error('zip 结构损坏（部件头不对）')
-      const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28)
-      const raw = buf.subarray(start, start + e.csize)
-      if (raw.length < e.csize) throw new Error('zip 结构损坏（部件被截断）')
-      if (e.usize > ZIP_PART_MAX) throw new Error(`文档部件 ${name} 过大`)
-      let out
-      if (e.method === 0) out = Buffer.from(raw)
-      else if (e.method === 8) {
-        try { out = await inflateRawAsync(raw, { maxOutputLength: ZIP_PART_MAX }) } catch (error) { throw new Error(`zip 解压失败（${String(error?.code || error?.message || error).slice(0, 80)}）`) }
-      } else throw new Error(`不支持的 zip 压缩方式 ${e.method}`)
-      checkAbort(signal)
-      return out
-    },
-  }
-}
-
-// ---------------------------------------------------------------- XML
-const ENTITY = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
-export const decodeEntities = s => String(s).replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|amp|quot|apos);/g, (_, e) => {
-  if (e[0] !== '#') return ENTITY[e]
-  const code = e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
-  try { return String.fromCodePoint(code) } catch { return '' }
-})
-const TOKEN = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<(\/?)([^\s/>!?]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/g
-const ATTR = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
-
-/**
- * 极简 XML → 树：元素 {n: 名, a: 属性, c: 子节点}，文本节点是字符串。不校验、不处理命名空间（名字保留前缀）。
- * 未闭合的标签按到文末闭合处理，多余的闭合标签忽略（坏文档尽量读出能读的部分）。
- */
-export function parseXml(xml) {
-  const root = { n: '#root', a: {}, c: [] }
-  const stack = [root]
-  TOKEN.lastIndex = 0
-  let m
-  while ((m = TOKEN.exec(xml))) {
-    const top = stack[stack.length - 1]
-    if (m[6] !== undefined) { top.c.push(decodeEntities(m[6])); continue }
-    if (m[1] !== undefined) { top.c.push(m[1]); continue }
-    if (m[3] === undefined) continue // 注释、声明、DOCTYPE
-    if (m[2] === '/') {
-      for (let i = stack.length - 1; i > 0; i--) if (stack[i].n === m[3]) { stack.length = i; break }
-      continue
-    }
-    const a = {}
-    ATTR.lastIndex = 0
-    let am
-    while ((am = ATTR.exec(m[4] || ''))) a[am[1]] = decodeEntities(am[2] ?? am[3] ?? '')
-    const el = { n: m[3], a, c: [] }
-    top.c.push(el)
-    if (m[5] !== '/') stack.push(el)
-  }
-  return root
-}
+// ---------------------------------------------------------------- XML 树辅助
 const kids = (el, name) => (el?.c || []).filter(x => typeof x !== 'string' && (!name || x.n === name))
 const kid = (el, name) => (el?.c || []).find(x => typeof x !== 'string' && x.n === name)
 function find(el, name, out = []) {
@@ -759,10 +668,28 @@ export async function convertBuiltin(buffer, name, { signal } = {}) {
   return md
 }
 
+/** 内置纯 JS PDF 转 Markdown（无任何外部命令）。 */
+export async function convertPdfBuiltin(buffer, { signal } = {}) {
+  const text = await extractPdfText(buffer, { signal })
+  return pdfTextToMarkdown(text)
+}
+
+/** 内置纯 JS .doc 转 Markdown（支持 OLE2 Word 97-2003、伪装为 .doc 的 RTF / .docx）。 */
+export async function convertDocBuiltin(buffer, { signal } = {}) {
+  checkAbort(signal)
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
+  const head = buf.subarray(0, Math.min(buf.length, 32)).toString('latin1')
+  if (/^\s*\{\\rtf/.test(head)) return rtfToText(buf)
+  if (buf.length >= 4 && buf.readUInt32LE(0) === 0x04034b50) {
+    return docxToMarkdown(openZip(buf, { signal }), signal)
+  }
+  return extractDocMarkdown(buf, { signal })
+}
+
 /**
  * 原件 → Markdown（导入、附件、范文共用）。返回字符串；失败抛中文 Error（中止抛 name=AbortError）。
  * opts.searchPath：找外部工具用的 PATH（默认 process.env.PATH，单测注入空目录模拟「什么都没装」）；
- * opts.dataDir：PDF 的 Python 兜底与出件用同一套候选（pythonCandidates，含插件数据目录 venv）；
+ * opts.dataDir：PDF 的 Python 可选增强与出件用同一套候选（pythonCandidates，含插件数据目录 venv）；
  * opts.python：传给 pythonCandidates 的 env / searchPath / common（单测注入，模拟「没有 Python」）。
  */
 export async function convertToMarkdown(buffer, name, opts = {}) {
@@ -785,6 +712,20 @@ export async function convertToMarkdown(buffer, name, opts = {}) {
   if (!chain) throw new Error(missingToolHint(ext, opts.platform))
   const r = await runTools(chain, buffer, name, opts)
   if (r.markdown) return r.markdown
+  // #64 无外部工具（或外部工具失败）时自动走内置纯 JS 解析（PDF / .doc）
+  if (ext === 'pdf' || ext === 'doc') {
+    try {
+      const md = ext === 'pdf' ? await convertPdfBuiltin(buffer, opts) : await convertDocBuiltin(buffer, opts)
+      if (String(md).trim()) return md
+      builtinError = new Error('转换结果为空')
+    } catch (error) {
+      if (error.name === 'AbortError' || signal?.aborted) throw abortError()
+      builtinError = error
+    }
+    const reason = String(builtinError.message || builtinError).slice(0, 300)
+    if (r.failures.length) throw new Error(`${label}转换失败：${r.failures.join('；')}；内置解析：${reason}`.slice(0, 1500))
+    throw new Error(`${label}转换失败：${reason}`.slice(0, 1500))
+  }
   if (!r.failures.length) throw new Error(missingToolHint(ext, opts.platform))
   throw new Error(`${label}转换失败：${r.failures.join('；')}`.slice(0, 1500))
 }
@@ -799,8 +740,8 @@ export async function extractPlainText(buffer, name, opts = {}) {
 }
 
 /**
- * env.info 用：各格式当前会用什么转（不实际转换）。tools：本机找得到的外部工具名单。
- * 返回 [{formats, via, ok, hint?}]：内置的一行；pdf / doc 各一行（via 为第一个可用工具，没有时 ok=false 并带 hint）。
+ * env.info 用：各格式当前会用什么转（不实际转换）。
+ * #64 起 .pdf 与 .doc 已内置纯 JS 兜底解析，零外部工具即可用（ok: true）；外部 CLI 仅标可选增强。
  */
 export function converterStatus({ searchPath, platform = process.platform, pythonHasPdf = false } = {}) {
   const o = { searchPath, platform }
@@ -814,9 +755,12 @@ export function converterStatus({ searchPath, platform = process.platform, pytho
     soffice: Boolean(findCommand('soffice', o) || findCommand('libreoffice', o)),
   }
   const rows = [{ formats: BUILTIN_EXTS.filter(e => e !== 'markdown').map(e => `.${e}`).join(' '), via: '内置（无需安装）', ok: true }]
+  const builtinLabel = { pdf: '内置纯 JS', doc: '内置 OLE2' }
   for (const [ext, chain] of Object.entries(TOOL_CHAIN)) {
     const tool = chain.find(t => have[t])
-    rows.push({ formats: `.${ext}`, via: tool ? TOOL_LABEL[tool] : '', ok: Boolean(tool), ...(tool ? {} : { hint: missingToolHint(ext, platform) }) })
+    const fallback = builtinLabel[ext]
+    const via = tool ? `${TOOL_LABEL[tool]}（优先） / ${fallback}` : `${fallback}（无需安装）`
+    rows.push({ formats: `.${ext}`, via, ok: true })
   }
   return rows
 }

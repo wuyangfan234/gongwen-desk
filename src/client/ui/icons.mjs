@@ -9,6 +9,10 @@ export const ICONS = {
   save: S('<path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4Z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>'),
   history: S('<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4h4"/><path d="M12 8v4.5l3 1.8"/>'),
   panel: S('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>'),
+  // #66 左栏折叠 / 专注写作模式
+  sidebar: S('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>'),
+  focus: S('<path d="M4.5 9V5.5a1 1 0 0 1 1-1H9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M9 19.5H5.5a1 1 0 0 1-1-1V15"/>'),
+  unfocus: S('<path d="M9 4.5V8a1 1 0 0 1-1 1H4.5M15 4.5V8a1 1 0 0 0 1 1h3.5M15 19.5V16a1 1 0 0 1 1-1h3.5M9 19.5V16a1 1 0 0 0-1-1H4.5"/>'),
   close: S('<path d="M6 6l12 12M18 6 6 18"/>'),
   check: S('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   up: S('<path d="M12 19V5M6 11l6-6 6 6"/>'),

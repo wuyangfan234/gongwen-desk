@@ -1,7 +1,7 @@
 {
   "id": "gongwen-desk",
   "name": "公文写作台",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "apiVersion": 1,
   "description": "一份 Markdown 正文从起稿走到归档：左边是稿，右边是对话；助手只提修改，接受与否由人定。",
   "repository": "https://github.com/wuyangfan234/gongwen-desk",

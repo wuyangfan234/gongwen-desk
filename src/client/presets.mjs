@@ -285,6 +285,25 @@ export function suggestId(name, now = Date.now()) {
   return ascii && /^[a-z0-9]/.test(ascii) ? ascii : `p-${now.toString(36)}`
 }
 
+/** #65 从首个上传范文文件名推导新文体名称（去目录与扩展名，裁剪到 60 字；为空时返回「自定义文体」）。 */
+export function suggestNameFromFile(fileName) {
+  const base = String(fileName || '').split(/[\\/]/).pop() || ''
+  const stem = base.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60)
+  return stem || '自定义文体'
+}
+
+/** #65 在已有预设 ID 集合中避重生成合法 ID（≤40 位）。 */
+export function uniquePresetId(name, existingIds = [], now = Date.now()) {
+  const taken = new Set(existingIds)
+  const base = suggestId(name, now).slice(0, 34)
+  if (!taken.has(base)) return base
+  for (let i = 2; i < 1000; i++) {
+    const cand = `${base}-${i}`.slice(0, 40)
+    if (!taken.has(cand)) return cand
+  }
+  return `p-${now.toString(36)}`.slice(0, 40)
+}
+
 export const PRESET_KEY = 'gongwen-desk:preset'
 
 /** 保存前的条数检查（与 preset.yaml / 契约上限一致）：超了给中文说明，不让 RPC 报英文校验错误。 */

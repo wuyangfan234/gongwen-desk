@@ -7,11 +7,11 @@ import { readFile as readText } from 'node:fs/promises'
 import { DraftRepo, DeskError, resolveRoot, FROZEN_WAY_ON, REFUSAL_MARK, PROPOSE_STAGES, normalizeBy, agentSessions } from './repo.mjs'
 import { loadRoles, saveRoles, resolveRole, rolesTable, roleForStage, docRoleOverrides, ROLES_FILE, ROLE_LABEL } from './roles.mjs'
 import { numbered, sha256, paragraphs, noToolsBody, NO_TOOLS_PACK_ROOM, NO_TOOLS_FULL_HINT } from './text.mjs'
-import { exportDocx, exportNotes, readExport, pythonCandidates, probePython, pythonInstallHint, triedText, pyEnv, findPluginRoot, findCommand } from './export.mjs'
+import { exportDocx, exportNotes, readExport, checkFontsForEnv, pythonCandidates, probePython, pythonInstallHint, triedText, pyEnv, findPluginRoot, findCommand } from './export.mjs'
 import { convertToMarkdown, converterStatus } from './convert.mjs'
-import { loadPresetLib, readPresetLib, presetForDoc, resolveIn, presetSamples, readBaseline, sampleTexts, savePreset, removePreset, addSamples, extractChunks, PresetError, checkId, PRESET_FILE } from './presets.mjs'
+import { loadPresetLib, readPresetLib, presetForDoc, resolveIn, presetSamples, readBaseline, sampleTexts, savePreset, removePreset, addSamples, extractChunks, readSample, removeSample, PresetError, checkId, PRESET_FILE } from './presets.mjs'
 import { buildContextPack, BLANK_ID, PRESETS_DIR, INSTRUCTIONS_MAX } from './preset-core.mjs'
-import { loadSources, saveSources, SecretStore, gatherMaterials, recordDocSources, humanError, filterExcluded, addExcludeRule } from './sources.mjs'
+import { loadSources, saveSources, SecretStore, gatherMaterials, recordDocSources, humanError, filterExcluded, addExcludeRule, browseDirs } from './sources.mjs'
 import { LocalIndex, countRoots, expandHome } from './fts.mjs'
 import { McpReadClient, GenericMcpClient, discoverTools, ZZK_TIMEOUT_MS } from './zzk.mjs'
 import { HttpKbClient, HTTP_TIMEOUT_MS } from './http-kb.mjs'
@@ -679,6 +679,20 @@ export function apply(ctx, options = {}) {
     role.problems = role.problems.slice(0, 50)
     return { id: input.id, name: resolved.name, chunks, skipped, role: validateModel(contract, 'roleResolved', role) }
   })
+  /** #65 只读预览单篇已入库范文正文与统计。 */
+  rpc('preset.sample_read', async input => {
+    try { return await readSample(repoFor(), input.id, input.path) } catch (error) {
+      if (error instanceof DeskError || error instanceof PresetError) throw error
+      throw new DeskError('internal_error', humanError(error, '读取范文失败（出错原因已记入插件日志）', ctx.log))
+    }
+  })
+  /** #65 删除单篇已入库范文并同步清理统计与关联原件、重算 style.measured、一次 Git 提交。 */
+  rpc('preset.sample_remove', async input => {
+    try { return await removeSample(repoFor(), input.id, input.path) } catch (error) {
+      if (error instanceof DeskError || error instanceof PresetError) throw error
+      throw new DeskError('internal_error', humanError(error, '删除范文失败（出错原因已记入插件日志）', ctx.log))
+    }
+  })
   /** 「引用内容」面板：本稿当前角色的上下文包（与 chat.prepare 拼进运行指令的是同一份）；off = 临时取消的块，不写文件。 */
   rpc('context.preview', async input => {
     const repo = repoFor()
@@ -838,6 +852,14 @@ export function apply(ctx, options = {}) {
         tools: got.tools.slice(0, 100), ...(got.suggested ? { suggested: got.suggested } : {}), preset_hint: got.preset_hint,
       })
     } catch (error) { return fail(humanError(error, '探测出错（详情见插件日志）', ctx.log)) }
+  })
+
+  /** #65 只读浏览本机可见文件夹与浅层匹配文档数预览，供本地文件库卡片点选路径。 */
+  rpc('source.browse_dirs', async input => {
+    try { return await browseDirs(input || {}, { signal: ctx.signal, ...(options.homeDir ? { home: options.homeDir } : {}) }) } catch (error) {
+      if (error instanceof DeskError) throw error
+      throw new DeskError('internal_error', humanError(error, '读取目录失败（出错原因已记入插件日志）', ctx.log))
+    }
   })
 
   // ---------- #26 第 7/8 期：归档、稿库检索、设为范文、派生 PPT、排除规则 ----------
@@ -1346,7 +1368,14 @@ export function apply(ctx, options = {}) {
     const job = (async () => {
       try {
         if (signal.aborted) throw new Error('出件已中止')
-        const result = await exportDocx(repo, input.id, { preset: input.preset, signal, ...(options.pluginRoot ? { pluginRoot: options.pluginRoot } : {}), ...(options.python ? { python: options.python } : {}), dataDir, pythonProbe })
+        const result = await exportDocx(repo, input.id, {
+          preset: input.preset, previewFonts: Boolean(input.preview_fonts), signal,
+          ...(options.pluginRoot ? { pluginRoot: options.pluginRoot } : {}),
+          ...(options.python ? { python: options.python } : {}),
+          ...(options.haveFonts !== undefined ? { haveFonts: options.haveFonts } : {}),
+          ...(options.beforeExport ? { beforeExport: options.beforeExport } : {}),
+          dataDir, pythonProbe,
+        })
         Object.assign(state, { state: 'done', export: validateModel(contract, 'exportResult', result) })
       } catch (error) {
         const message = signal.aborted ? '出件已中止' : String(error?.message || error)
@@ -1368,18 +1397,24 @@ export function apply(ctx, options = {}) {
     return tasks.get(input.task)?.state || { task: input.task, state: 'unknown', doc_id: '', error: '' }
   })
   /**
-   * #58 运行环境自检：实际探测到的导出 Python（逐个候选的结论）、各格式文档转换走什么、本机公文字体、安装指引。
-   * 原有 7 个字段保留（python3 / python_docx 改为报「导出实际用的那个解释器」）；只读，不写任何文件。
+   * #58/#64 运行环境自检：内置纯 Node Word 出件引擎、内置多格式转换（含 PDF/.doc）、纯 Node 本机公文字体检测，
+   * 以及可选的 Python / anydoc 增强工具探测。原有字段保留兼容；只读，不写任何文件。
    */
   rpc('env.info', async () => {
     const platform = process.platform
     const searchPath = options.convertPath
     const cands = pythonCandidates({ ...pythonProbe, explicit: options.python || '', dataDir })
     const anydocBin = findCommand('anydoc', { searchPath })
-    const [probes, anydoc, git] = await Promise.all([
+    const root = options.pluginRoot || findPluginRoot()
+    const layoutPath = root ? join(root, 'layout.yaml') : ''
+    const hasLayout = Boolean(layoutPath && existsSync(layoutPath))
+    const [probes, anydoc, git, fontRes] = await Promise.all([
       Promise.all(cands.map(c => c.path ? probePython(c.path) : Promise.resolve({ ok: false, missing: [], error: '没有这个解释器' }))),
-      anydocBin ? runCmd(anydocBin, ['--version']) : Promise.resolve({ ok: false, out: 'error:未安装（可选：内置转换已覆盖 docx/xlsx/pptx/odt/rtf/md/txt/csv）' }),
+      anydocBin ? runCmd(anydocBin, ['--version']) : Promise.resolve({ ok: false, out: '未安装（可选：已内置 docx/xlsx/pptx/odt/rtf/pdf/doc/md/txt/csv 解析）' }),
       runCmd('git', ['--version']),
+      hasLayout
+        ? checkFontsForEnv(layoutPath, { platform, ...(options.fontDetection ? { detection: options.fontDetection } : {}) })
+        : Promise.resolve({ checked: false, method: '', installed: [], missing: [], hint: '', note: '找不到 layout.yaml，未检查字体' }),
     ])
     const tried = cands.map((c, i) => ({ path: c.path, want: c.want, source: c.source, ok: probes[i].ok, missing: probes[i].missing || [], error: probes[i].error || '', version: probes[i].version || '' }))
     const ci = probes.findIndex(p => p.ok)
@@ -1389,30 +1424,24 @@ export function apply(ctx, options = {}) {
       docx: chosen?.docx || '', yaml: chosen?.yaml || '',
       candidates: tried.slice(0, 12).map(t => ({ path: (t.path || t.want || '').slice(0, 500), source: t.source, ok: t.ok, note: (t.ok ? `Python ${t.version}` : t.missing.length ? `缺 ${t.missing.join('、')}` : t.error || '不可用').slice(0, 200) })),
     }
-    const converters = converterStatus({ searchPath, platform, pythonHasPdf: probes.some(p => p.pdf) })
-    let fonts = { checked: false, method: '', installed: [], missing: [], note: '没有可用的导出 Python，未检查字体' }
-    let fontHint = ''
-    const root = options.pluginRoot || findPluginRoot()
-    if (chosen && root) {
-      const r = await runCmdJson(chosen.path, [join(root, 'scripts', 'export', 'fonts.py'), '--layout', join(root, 'layout.yaml'), '--json'])
-      if (r.ok) {
-        const rows = Array.isArray(r.data.rows) ? r.data.rows : []
-        fonts = r.data.detectable
-          ? { checked: true, method: String(r.data.method || '').slice(0, 200), installed: rows.filter(x => x.installed).map(x => String(x.name).slice(0, 80)).slice(0, 20), missing: rows.filter(x => x.installed === false).map(x => ({ name: String(x.name).slice(0, 80), ...(x.preview ? { preview: String(x.preview).slice(0, 80) } : {}) })).slice(0, 20) }
-          : { checked: false, method: '', installed: [], missing: [], note: '本机无法检测字体（没有 fc-list，系统字体目录也读不到）' }
-        fontHint = String(r.data.hint || '')
-      } else fonts = { checked: false, method: '', installed: [], missing: [], note: `字体检查失败：${r.error}`.slice(0, 300) }
+    const exportEngine = {
+      ok: hasLayout,
+      mode: hasLayout ? '内置纯 Node（无需安装 Python）' : '缺少 layout.yaml',
+      layout_ok: hasLayout,
     }
+    const converters = converterStatus({ searchPath, platform, pythonHasPdf: probes.some(p => p.pdf) })
+    const fonts = fontRes.checked
+      ? { checked: true, method: fontRes.method, installed: fontRes.installed, missing: fontRes.missing }
+      : { checked: false, method: '', installed: [], missing: [], note: fontRes.note || '未检查字体' }
     const hints = []
-    if (!chosen) hints.push(`【导出 Word】没有找到装好 python-docx 与 PyYAML 的 Python 3.9+。\n${pythonInstallHint({ platform, dataDir, hasPython: tried.some(t => t.path && t.version) })}`)
-    for (const row of converters) if (!row.ok && row.hint) hints.push(`【${row.formats} 转换】${row.hint}`)
-    if (fontHint) hints.push(`【公文字体】缺 ${fonts.missing.map(m => m.name).join('、')}。${fontHint}`)
+    if (!hasLayout) hints.push('【出件引擎】插件目录缺少 layout.yaml，无法按统一版式导出 Word。')
+    if (fontRes.hint) hints.push(`【公文字体】缺 ${fonts.missing.map(m => m.name).join('、')}。${fontRes.hint}`)
     return {
       node: process.version, sqlite: await sqliteProbe(),
-      python3: (chosen ? `${chosen.path}（Python ${chosen.version}，${chosen.source}）` : `error:没有可用于导出的 Python（已检查：${tried.map(triedText).join('、') || '无'}）`).slice(0, 500),
-      python_docx: (chosen ? `ok:python-docx ${chosen.docx}；PyYAML ${chosen.yaml}` : `error:${tried.filter(t => t.path).map(triedText).join('、') || '没有 Python'}`).slice(0, 500),
+      python3: (chosen ? `${chosen.path}（Python ${chosen.version}，${chosen.source}）` : '未安装（可选：已内置纯 Node 出件引擎）').slice(0, 500),
+      python_docx: (chosen ? `ok:python-docx ${chosen.docx}；PyYAML ${chosen.yaml}` : '未安装（可选：已内置纯 Node 出件引擎）').slice(0, 500),
       anydoc: anydoc.out, git: git.out, root: repoFor().root,
-      platform, export_python: exportPython,
+      platform, export_engine: exportEngine, export_python: exportPython,
       converters: converters.map(r => ({ formats: r.formats, via: r.via, ok: r.ok })),
       fonts,
       ...(hints.length ? { install_hint: hints.join('\n\n').slice(0, 4000) } : {}),

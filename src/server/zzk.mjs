@@ -147,7 +147,7 @@ export class McpReadClient {
   /** initialize + notifications/initialized，一个客户端只握手一次（失败下次重来）。 */
   init(opts) {
     if (!this.ready) this.ready = (async () => {
-      await this.post({ jsonrpc: '2.0', id: ++this.seq, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'gongwen-desk', version: '0.10.0' } } }, opts)
+      await this.post({ jsonrpc: '2.0', id: ++this.seq, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'gongwen-desk', version: '0.11.0' } } }, opts)
       await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, opts)
     })().catch(error => { this.ready = null; throw error })
     return this.ready

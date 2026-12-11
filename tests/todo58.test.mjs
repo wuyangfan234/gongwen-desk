@@ -143,9 +143,9 @@ test('#58 broken / encrypted / wrong-type office files: Chinese reason, anydoc o
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('#58 .pdf / .doc with no tool at all: install / save-as guidance in Chinese', async () => {
-  await assert.rejects(convertToMarkdown(Buffer.from('%PDF-1.4'), 'a.pdf', { ...NOTHING, platform: 'darwin' }), err => /pdftotext（brew install poppler）/.test(err.message) && /pypdf/.test(err.message) && /另存为 \.docx/.test(err.message))
-  await assert.rejects(convertToMarkdown(Buffer.from('x'), 'a.doc', { ...NOTHING, platform: 'linux' }), /antiword[\s\S]*另存为 \.docx/)
+test('#58/#64 .pdf / .doc with no external tool: built-in pure JS parses valid fixtures and gives Chinese error on broken input', async () => {
+  await assert.rejects(convertToMarkdown(Buffer.from('%PDF-1.4'), 'a.pdf', { ...NOTHING, platform: 'darwin' }), /PDF 文档转换失败：不是有效的 PDF 文档/)
+  await assert.rejects(convertToMarkdown(Buffer.from('x'), 'a.doc', { ...NOTHING, platform: 'linux' }), /Word 97-2003 文档转换失败：不是有效的 Word 97-2003/)
   assert.match(missingToolHint('pdf', 'win32'), /py -m pip install pypdf/)
   assert.match(missingToolHint('pdf', 'linux'), /apt install poppler-utils/)
   await assert.rejects(convertToMarkdown(Buffer.from('x'), 'a.wps', NOTHING), /不支持的格式 \.wps/)
@@ -162,9 +162,9 @@ test('#58 .pdf tool chain: anydoc failure falls through to pdftotext; Python fal
     const py = await mkdtemp(join(tmpdir(), 'gd58-py-'))
     await script(py, 'python3', 'printf "由 pypdf 抽出"')
     assert.equal(await convertToMarkdown(Buffer.from('%PDF'), 'a.pdf', { searchPath: '', python: { env: { GONGWEN_PYTHON: join(py, 'python3') }, searchPath: '', common: false } }), '由 pypdf 抽出\n')
-    // Python 没装任何 PDF 库（退出码 3）：当作没这个工具，给安装指引
+    // Python 没装任何 PDF 库（退出码 3）：#64 起自动回退到内置纯 JS，坏 PDF 报清晰中文原因
     await script(py, 'python3', 'exit 3')
-    await assert.rejects(convertToMarkdown(Buffer.from('%PDF'), 'a.pdf', { searchPath: '', python: { env: { GONGWEN_PYTHON: join(py, 'python3') }, searchPath: '', common: false } }), /本机没有可转 PDF 的工具/)
+    await assert.rejects(convertToMarkdown(Buffer.from('%PDF'), 'a.pdf', { searchPath: '', python: { env: { GONGWEN_PYTHON: join(py, 'python3') }, searchPath: '', common: false } }), /PDF 文档转换失败：不是有效的 PDF 文档/)
     await rm(py, { recursive: true, force: true })
   } finally { await rm(dir, { recursive: true, force: true }) }
   assert.equal(pdfTextToMarkdown('一行很长很长很长很长的文字\n接着\n\f下一页'), '一行很长很长很长很长的文字接着\n\n下一页\n')
@@ -198,16 +198,19 @@ test('#58 extractPlainText (for P3A full-text index): no heading marks, bullets 
   assert.equal(markdownTable([['a'], []]), '| a |\n| --- |')
 })
 
-test('#58 converterStatus: built-in row always ok; pdf/doc rows show the first tool found or a hint', async () => {
+test('#58/#64 converterStatus: all formats ok with built-in pure JS; optional external tools shown as priority', async () => {
   const none = converterStatus({ searchPath: '', platform: 'linux' })
-  assert.deepEqual(none.map(r => [r.formats, r.via, r.ok]), [['.docx .xlsx .pptx .odt .rtf .md .txt .csv', '内置（无需安装）', true], ['.pdf', '', false], ['.doc', '', false]])
-  assert.match(none[1].hint, /poppler-utils/)
+  assert.deepEqual(none.map(r => [r.formats, r.via, r.ok]), [
+    ['.docx .xlsx .pptx .odt .rtf .md .txt .csv', '内置（无需安装）', true],
+    ['.pdf', '内置纯 JS（无需安装）', true],
+    ['.doc', '内置 OLE2（无需安装）', true],
+  ])
   const dir = await mkdtemp(join(tmpdir(), 'gd58-st-'))
   try {
     await script(dir, 'pdftotext', 'exit 0')
     await script(dir, 'catdoc', 'exit 0')
-    assert.deepEqual(converterStatus({ searchPath: dir, platform: 'linux' }).slice(1).map(r => [r.via, r.ok]), [['pdftotext', true], ['catdoc', true]])
-    assert.equal(converterStatus({ searchPath: '', platform: 'linux', pythonHasPdf: true })[1].via, 'Python（fitz / pdfplumber / pypdf）')
+    assert.deepEqual(converterStatus({ searchPath: dir, platform: 'linux' }).slice(1).map(r => [r.via, r.ok]), [['pdftotext（优先） / 内置纯 JS', true], ['catdoc（优先） / 内置 OLE2', true]])
+    assert.equal(converterStatus({ searchPath: '', platform: 'linux', pythonHasPdf: true })[1].via, 'Python（fitz / pdfplumber / pypdf）（优先） / 内置纯 JS')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
@@ -296,13 +299,15 @@ test('#58 install hints per platform; export with no usable Python fails with wh
   // 界面通知只显示前 300 字：最短装法必须落在前 300 字里
   assert.ok(err.message.indexOf('pip install') < 150)
   assert.match(noPythonError({ tried: [{ path: '', want: 'python3', source: 'PATH python3', ok: false, missing: [], error: '没有这个解释器' }] }, { platform: 'win32' }).message, /本机还没有 Python 3\.9\+，先装 Python[\s\S]*python\.org/)
-  // 真 exportDocx：候选全空 → export_failed，不写 out/
+  // #64 真 exportDocx：无 Python 仍通过纯 Node 引擎成功出件并写入 out/
   const root = await mkdtemp(join(tmpdir(), 'gd58-exp-'))
   try {
     const repo = new DraftRepo(root)
     const { id } = await repo.create({ title: '无 Python', preset: 'blank', start_mode: 'import', import_markdown: '# 标题\n\n正文。\n', import_name: 'a.md' })
-    await assert.rejects(exportDocx(repo, id, { pythonProbe: { env: {}, searchPath: '', common: false } }), e => e.code === 'export_failed' && /pip install/.test(e.message) && /PATH python3（没有这个解释器）/.test(e.message))
-    assert.deepEqual((await import('node:fs')).readdirSync(join(repo.dirOf(id), 'out')).filter(n => !n.startsWith('.')), [], 'nothing written to out/')
+    const res = await exportDocx(repo, id, { python: '/no/such/python3', pythonProbe: { env: {}, searchPath: '', common: false } })
+    assert.equal(res.verify.ok, true)
+    assert.equal(res.verify.fail, 0)
+    assert.ok((await import('node:fs')).readdirSync(join(repo.dirOf(id), 'out')).includes(res.name))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
@@ -311,7 +316,7 @@ test('#58 export.mjs no longer hard-codes /usr/bin/python3 as the interpreter', 
   assert.doesNotMatch(src, /EXPORT_PYTHON/)
   const code = src.split('\n').filter(l => !/^\s*(\/\/|\*|\/\*\*)/.test(l))
   assert.deepEqual(code.filter(l => l.includes('/usr/bin/python3')).map(l => l.trim().startsWith("for (const [p, source] of [['/usr/bin/python3', '系统 Python']")), [true], 'only as one entry of the common-location candidates')
-  assert.match(src, /export async function exportDocx\(repo, id, \{ preset, pluginRoot = findPluginRoot\(\), python = '', dataDir = '', pythonProbe = \{\}, signal \} = \{\}\)/)
+  assert.match(src, /export async function exportDocx\(repo, id, \{ preset, previewFonts = false, pluginRoot = findPluginRoot\(\)/)
 })
 
 // ================================================================ 宿主 RPC：无 anydoc、无工具的机器上开箱即用
@@ -356,7 +361,7 @@ test('#58 doc.import_file without anydoc: .docx / .xlsx / .pptx / .odt / .csv / 
     const { task } = await s.call('doc.import_file', { preset: 'blank', name: '扫描.pdf', data_base64: Buffer.from('%PDF-1.4').toString('base64') })
     const st = await s.wait(task)
     assert.equal(st.state, 'failed')
-    assert.match(st.error, /本机没有可转 PDF 的工具/)
+    assert.match(st.error, /PDF 文档转换失败：不是有效的 PDF 文档/)
     assert.doesNotMatch(st.error, /导入已中止/)
   } finally { await s.done() }
 })
@@ -391,7 +396,7 @@ test('#58 doc.attach and preset.add_samples without anydoc: .docx / .pptx / .xls
     assert.match(await readFile(join(dir, ppt.markdown), 'utf8'), /3\.2 万人次/)
     const pdf = await s.call('doc.attach', { id, name: '扫描.pdf', media_base64: Buffer.from('%PDF').toString('base64') })
     assert.equal(pdf.markdown, undefined)
-    assert.match(pdf.convert_error, /本机没有可转 PDF 的工具/)
+    assert.match(pdf.convert_error, /PDF 文档转换失败：不是有效的 PDF 文档/)
 
     await s.call('preset.save', { id: 'huibao', create: true, name: '汇报' })
     const { task } = await s.call('preset.add_samples', { id: 'huibao', files: [{ name: '范文.docx', data_base64: fx('todo58-sample.docx').toString('base64') }, { name: '数据.xlsx', data_base64: fx('todo58-sample.xlsx').toString('base64') }] })
@@ -403,18 +408,20 @@ test('#58 doc.attach and preset.add_samples without anydoc: .docx / .pptx / .xls
   } finally { await s.done() }
 })
 
-test('#58 env.info on a bare machine: contract-valid, no Python / no pdf tool reported with Chinese install hints', async () => {
+test('#58/#64 env.info on a bare machine: contract-valid, pure Node export/converters/fonts ready without Python or external CLI', async () => {
   const s = await setup()
   try {
     const env = await s.call('env.info', null)
     validateModel(contract, 'envInfo', env)
+    assert.deepEqual(env.export_engine, { ok: true, mode: '内置纯 Node（无需安装 Python）', layout_ok: true })
     assert.equal(env.export_python.ok, false)
     assert.deepEqual(env.export_python.candidates.map(c => [c.source, c.ok, c.note]), [['插件数据目录 venv', false, '没有这个解释器'], ['PATH python3', false, '没有这个解释器'], ['PATH python', false, '没有这个解释器']])
-    assert.match(env.python3, /^error:没有可用于导出的 Python/)
-    assert.match(env.anydoc, /^error:未安装（可选/)
-    assert.deepEqual(env.converters.map(c => [c.formats, c.ok]), [['.docx .xlsx .pptx .odt .rtf .md .txt .csv', true], ['.pdf', false], ['.doc', false]])
-    assert.deepEqual([env.fonts.checked, env.fonts.note], [false, '没有可用的导出 Python，未检查字体'])
-    assert.match(env.install_hint, /【导出 Word】[\s\S]*先装 Python[\s\S]*pip install --user python-docx pyyaml[\s\S]*-m venv[\s\S]*【\.pdf 转换】[\s\S]*【\.doc 转换】/)
+    assert.match(env.python3, /^未安装（可选：已内置纯 Node 出件引擎）/)
+    assert.match(env.anydoc, /^未安装（可选：已内置/)
+    assert.deepEqual(env.converters.map(c => [c.formats, c.ok]), [['.docx .xlsx .pptx .odt .rtf .md .txt .csv', true], ['.pdf', true], ['.doc', true]])
+    assert.equal(env.fonts.checked, true)
+    assert.equal(env.fonts.installed.length + env.fonts.missing.length, 6)
+    assert.doesNotMatch(env.install_hint || '', /【导出 Word】|【\.pdf 转换】|【\.doc 转换】/)
     assert.equal(env.platform, process.platform)
   } finally { await s.done() }
 })
@@ -434,23 +441,25 @@ test('#58 env.info with a working Python: picks it, runs the font check (fonts.p
 })
 
 // ================================================================ 页面：运行环境
-test('#58 settings「运行环境」rows: export Python, converters, fonts, optional anydoc; copyable commands from the hint', () => {
+test('#58/#64 settings「运行环境」rows: pure Node export engine, converters, fonts, optional Python/anydoc; copyable commands from the hint', () => {
   const env = {
     root: '/r', node: 'v22', sqlite: 'ok:3.4', python3: 'x', python_docx: 'y', anydoc: 'error:未安装（可选）', git: 'git version 2.4',
     platform: 'darwin',
+    export_engine: { ok: true, mode: '内置纯 Node（无需安装 Python）', layout_ok: true },
     export_python: { ok: true, path: '/usr/bin/python3', source: '系统 Python', version: '3.9.6', docx: '1.1.2', yaml: '6.0.2', candidates: [{ path: '/opt/homebrew/bin/python3', source: 'PATH python3', ok: false, note: '缺 python-docx' }, { path: '/usr/bin/python3', source: '系统 Python', ok: true, note: 'Python 3.9.6' }] },
-    converters: [{ formats: '.docx .xlsx', via: '内置（无需安装）', ok: true }, { formats: '.pdf', via: '', ok: false }],
+    converters: [{ formats: '.docx .xlsx', via: '内置（无需安装）', ok: true }, { formats: '.pdf', via: '内置纯 JS（无需安装）', ok: true }],
     fonts: { checked: true, method: '扫描字体目录（428 个文件）', installed: ['Times New Roman'], missing: [{ name: '仿宋_GB2312', preview: 'STFangsong' }, { name: '方正小标宋简体' }] },
   }
   const rows = envRows(env)
   const by = Object.fromEntries(rows.map(r => [r[0], r]))
-  assert.deepEqual(by['导出 Word 用的 Python'], ['导出 Word 用的 Python', '/usr/bin/python3（Python 3.9.6，来源：系统 Python；python-docx 1.1.2，PyYAML 6.0.2）', 'ok'])
-  assert.deepEqual(by['已检查的其他候选'][1], '/opt/homebrew/bin/python3（PATH python3）：缺 python-docx')
-  assert.equal(envRows({ ...env, export_python: { ...env.export_python, candidates: [...env.export_python.candidates, { path: 'python', source: 'PATH python', ok: false, note: '没有这个解释器' }] } }).find(r => r[0] === '已检查的其他候选')[1], '/opt/homebrew/bin/python3（PATH python3）：缺 python-docx\npython（PATH python）：没有这个解释器', 'one candidate per line')
-  assert.deepEqual(by['文档转换 .pdf'].slice(1), ['不可用（见下方指引）', 'bad'])
-  assert.deepEqual(by['公文字体'].slice(1), ['已装 1/3：Times New Roman；缺：仿宋_GB2312（本机预览用 STFangsong）、方正小标宋简体（无可用替代）（检测方式：扫描字体目录（428 个文件））', 'bad'])
-  assert.deepEqual(by['anydoc（可选）'][1], '未安装（可选）')
-  assert.deepEqual(envRows({ ...env, export_python: { ...env.export_python, ok: false, candidates: [] } }).find(r => r[0] === '导出 Word 用的 Python')[2], 'bad')
+  assert.deepEqual(by['Word 出件引擎'], ['Word 出件引擎', '内置纯 Node（无需安装 Python）', 'ok'])
+  assert.deepEqual(by['Python（可选增强）'], ['Python（可选增强）', '/usr/bin/python3（Python 3.9.6，来源：系统 Python；python-docx 1.1.2，PyYAML 6.0.2）', 'ok'])
+  assert.deepEqual(by['已检查的其他 Python 候选'][1], '/opt/homebrew/bin/python3（PATH python3）：缺 python-docx')
+  assert.equal(envRows({ ...env, export_python: { ...env.export_python, candidates: [...env.export_python.candidates, { path: 'python', source: 'PATH python', ok: false, note: '没有这个解释器' }] } }).find(r => r[0] === '已检查的其他 Python 候选')[1], '/opt/homebrew/bin/python3（PATH python3）：缺 python-docx\npython（PATH python）：没有这个解释器', 'one candidate per line')
+  assert.deepEqual(by['文档转换 .pdf'].slice(1), ['内置纯 JS（无需安装）', 'ok'])
+  assert.deepEqual(by['公文字体'].slice(1), ['已装 1/3：Times New Roman；缺：仿宋_GB2312（本机预览用 STFangsong）、方正小标宋简体（无可用替代）（检测方式：扫描字体目录（428 个文件））', 'warn'])
+  assert.deepEqual(by['anydoc（可选增强）'][1], '未安装（可选）')
+  assert.deepEqual(envRows({ ...env, export_python: { ...env.export_python, ok: false, candidates: [] } }).find(r => r[0] === 'Python（可选增强）')[2], '')
   assert.deepEqual(hintCommands([
     '【导出 Word】没有找到…', '先装 Python 3.9 或以上：终端运行 xcode-select --install（系统自带 python3），或 brew install python。', '① python3 -m pip install --user python-docx pyyaml',
     '② 用 uv：uv pip install --system python-docx pyyaml', '③ 专用环境（不动系统 Python，写作台自动识别）：python3 -m venv "/d/venv" && "/d/venv/bin/python3" -m pip install python-docx pyyaml',

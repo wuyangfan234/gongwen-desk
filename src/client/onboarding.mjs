@@ -1,5 +1,5 @@
 // #60 首次开箱引导（3 步）：没有打开稿件时画在空白稿纸区。
-// ① 稿件仓库与内置公文文体（一键按文体新建）② 模型与 Word 出件环境（导出 Python、起草模型）③ 自有知识库接入（已启用几个外部库）。
+// ① 稿件仓库与内置公文文体（一键按文体新建 + #65 上传范文建文体直达）② 模型与零依赖 Word 出件 / 文档解析环境（#64）③ 自有知识库接入（#65 增加本地办公文件夹直达）。
 // 每一步的状态都来自实时 RPC（preset.list / env.info / roles.get / source.list），不写死；读不到照实写「读取失败」。
 // 何时出现：稿库里一篇未归档的稿都没有、且没点过「不再提示」（记在 localStorage 的 ONBOARD_KEY）；
 // 已有稿的老用户不打扰，常规空态里留一个「开箱引导」小入口；设置里「开箱引导」一栏可随时恢复提示。
@@ -50,13 +50,31 @@ export function guideSteps({ presets, env, roles, sources } = {}) {
     repo.lines.push(items.length ? { text: `内置 ${items.length} 个公文文体：${items.map(p => p.name).join('、')}`, state: 'ok' } : { text: '还没有文体预设：可在设置「文体预设」里新建', state: 'todo' })
     repo.state = items.length ? 'ok' : 'todo'
     repo.actions = [...items.slice(0, 8).map(p => ({ act: 'guide-new', preset: p.id, label: `新建${p.name}` })), { act: 'guide-new', preset: 'blank', label: '新建空白稿' }]
+    // #65 附加管理直达入口放在 extraActions（mountGuide 同行渲染），保持 actions 仅含 guide-new 以兼容既有约定。
+    repo.extraActions = [{ act: 'guide-presets-sample', label: '上传范文建文体' }]
   } else if (presets) { repo.state = 'bad'; repo.lines.push(fail(presets, '文体预设')); repo.actions = [{ act: 'guide-new', preset: 'blank', label: '新建空白稿' }] }
   // ② 模型与 Word 出件
   const model = { id: 'model', title: '模型与 Word 出件环境', state: 'loading', lines: [], actions: [{ act: 'guide-roles', label: '设置模型分工' }, { act: 'guide-env', label: '查看运行环境' }] }
   let envState = ''
   if (env?.ok) {
+    const eng = env.value.export_engine
     const py = env.value.export_python
-    if (py?.ok) { envState = 'ok'; model.lines.push({ text: `导出 Word：已就绪（${py.path}，Python ${py.version}）`, state: 'ok' }) } else { envState = 'bad'; model.lines.push({ text: '导出 Word 还不能用：没有找到装好 python-docx 与 PyYAML 的 Python 3.9+（点「查看运行环境」看安装指引）', state: 'bad' }) }
+    if (eng?.ok) {
+      envState = 'ok'
+      model.lines.push({ text: `导出 Word：已就绪（${eng.mode || '内置纯 Node，无需安装 Python'}）`, state: 'ok' })
+      if (Array.isArray(env.value.converters) && env.value.converters.length > 0 && env.value.converters.every(c => c.ok)) {
+        model.lines.push({ text: '文档解析：已内置 Word / Excel / PPT / PDF / .doc 解析，无需额外安装', state: 'ok' })
+      }
+    } else if (eng && !eng.ok) {
+      envState = 'bad'
+      model.lines.push({ text: `导出 Word 不可用：${eng.mode || '缺少 layout.yaml'}（点「查看运行环境」核对）`, state: 'bad' })
+    } else if (py?.ok) {
+      envState = 'ok'
+      model.lines.push({ text: `导出 Word：已就绪（${py.path}，Python ${py.version}）`, state: 'ok' })
+    } else {
+      envState = 'bad'
+      model.lines.push({ text: '导出 Word 还不能用：没有找到装好 python-docx 与 PyYAML 的 Python 3.9+（点「查看运行环境」看安装指引）', state: 'bad' })
+    }
   } else if (env) { envState = 'bad'; model.lines.push(fail(env, '运行环境')) }
   let roleState = ''
   if (roles?.ok) {
@@ -72,8 +90,8 @@ export function guideSteps({ presets, env, roles, sources } = {}) {
     const on = ext.filter(s => s.enabled)
     kb.state = on.length ? 'ok' : 'todo'
     kb.lines.push(on.length ? { text: `已启用 ${on.length} 个外部库：${on.map(s => s.name).join('、')}`, state: 'ok' } : { text: `还没有启用外部知识库${ext.length ? `（已登记 ${ext.length} 个，未启用）` : ''}。起草前会自动检索，命中带出处`, state: 'todo' })
-    kb.lines.push({ text: '可接：本地 Word / PDF / Markdown 文件夹、Dify、RAGFlow、FastGPT、WeKnora 或通用 MCP、通用 HTTP 接口' })
-    kb.actions = [{ act: 'guide-sources', label: on.length ? '管理数据源' : '去接入数据源', primary: !on.length }]
+    kb.lines.push({ text: '可接：本地 Word / Excel / PPT / PDF / Markdown 文件夹（支持浏览点选）、Dify、RAGFlow、FastGPT、WeKnora 或通用 MCP、通用 HTTP 接口' })
+    kb.actions = [{ act: 'guide-sources', label: on.length ? '管理数据源' : '去接入数据源', primary: !on.length }, { act: 'guide-local-folder', label: '接入本地办公文件夹' }]
   } else if (sources) { kb.state = 'bad'; kb.lines.push(fail(sources, '数据源')); kb.actions = [{ act: 'guide-sources', label: '打开数据源设置' }] }
   return [repo, model, kb]
 }
@@ -92,8 +110,10 @@ export function mountGuide(box, ctx, { h, errText, onNew, onSettings, onDismiss,
   const stepsEl = h('ol', { class: 'gd-guide-steps', 'data-role': 'guide-steps' })
   const act = a => {
     if (a.act === 'guide-new') return onNew?.(a.preset)
+    if (a.act === 'guide-presets-sample') return onSettings?.('presets-settings', { focus: 'preset-sample' })
     if (a.act === 'guide-roles') return onSettings?.('roles-settings')
     if (a.act === 'guide-sources') return onSettings?.('sources-settings')
+    if (a.act === 'guide-local-folder') return onSettings?.('sources-settings', { focus: 'local-folder' })
     if (a.act === 'guide-env') {
       envOpen = !envOpen
       envBox.style.display = envOpen ? '' : 'none'
@@ -104,13 +124,16 @@ export function mountGuide(box, ctx, { h, errText, onNew, onSettings, onDismiss,
   let last = guideSteps()
   function draw(steps) {
     last = steps
-    stepsEl.replaceChildren(...steps.map((s, i) => h('li', { class: `gd-guide-step ${s.state}`, 'data-step': s.id, 'data-state': s.state },
-      h('span', { class: 'gd-guide-n', 'aria-hidden': 'true', text: s.state === 'loading' ? String(i + 1) : MARK[s.state] }),
-      h('div', { class: 'gd-guide-b' },
-        h('div', { class: 'gd-guide-t' }, h('span', { text: `第 ${i + 1} 步　${s.title}` }), h('span', { class: `gd-tag ${s.state === 'ok' ? 'ok' : s.state === 'bad' ? 'bad' : s.state === 'todo' ? 'warn' : ''}`, 'data-role': 'guide-state', text: STATE_WORD[s.state] })),
-        ...(s.state === 'loading' ? [h('div', { class: 'gd-guide-l', text: '读取中…' })] : s.lines.map(l => h('div', { class: `gd-guide-l${l.state ? ` ${l.state}` : ''}`, text: l.text }))),
-        s.actions.length ? h('div', { class: 'gd-guide-acts' }, ...s.actions.map(a => h('button', { type: 'button', class: `gd-btn small${a.primary ? ' primary' : ''}`, 'data-act': a.act, ...(a.preset ? { 'data-preset': a.preset } : {}), 'aria-expanded': a.act === 'guide-env' ? String(envOpen) : undefined, onclick: () => act(a) }, a.act === 'guide-env' && envOpen ? '收起运行环境' : a.label))) : null,
-        s.id === 'model' ? envBox : null))))
+    stepsEl.replaceChildren(...steps.map((s, i) => {
+      const allActs = [...s.actions, ...(s.extraActions || [])]
+      return h('li', { class: `gd-guide-step ${s.state}`, 'data-step': s.id, 'data-state': s.state },
+        h('span', { class: 'gd-guide-n', 'aria-hidden': 'true', text: s.state === 'loading' ? String(i + 1) : MARK[s.state] }),
+        h('div', { class: 'gd-guide-b' },
+          h('div', { class: 'gd-guide-t' }, h('span', { text: `第 ${i + 1} 步　${s.title}` }), h('span', { class: `gd-tag ${s.state === 'ok' ? 'ok' : s.state === 'bad' ? 'bad' : s.state === 'todo' ? 'warn' : ''}`, 'data-role': 'guide-state', text: STATE_WORD[s.state] })),
+          ...(s.state === 'loading' ? [h('div', { class: 'gd-guide-l', text: '读取中…' })] : s.lines.map(l => h('div', { class: `gd-guide-l${l.state ? ` ${l.state}` : ''}`, text: l.text }))),
+          allActs.length ? h('div', { class: 'gd-guide-acts' }, ...allActs.map(a => h('button', { type: 'button', class: `gd-btn small${a.primary ? ' primary' : ''}`, 'data-act': a.act, ...(a.preset ? { 'data-preset': a.preset } : {}), 'aria-expanded': a.act === 'guide-env' ? String(envOpen) : undefined, onclick: () => act(a) }, a.act === 'guide-env' && envOpen ? '收起运行环境' : a.label))) : null,
+          s.id === 'model' ? envBox : null))
+    }))
   }
   draw(last)
   box.replaceChildren(h('div', { class: 'gd-guide', 'data-role': 'onboarding', role: 'region', 'aria-label': '开箱引导' },

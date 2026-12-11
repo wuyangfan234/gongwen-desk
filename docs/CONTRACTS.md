@@ -1113,3 +1113,51 @@ Hermes 拿不拿得到写作台工具，取决于宿主 Hermes 运行时的 MCP 
 - `install_hint`（可选）：缺东西时的中文指引，按「【导出 Word】…」「【.pdf 转换】…」「【.doc 转换】…」「【公文字体】缺 …。…」分段、段间空一行；什么都不缺时省略。
 
 设置页（`slot: settings` 独立视图）最上面新增「运行环境」分区（`src/client/settings-env.mjs`，取代原来那张七行表）：表格逐行列稿件仓库、Node、node:sqlite、导出 Word 用的 Python（路径、版本、来源、python-docx / PyYAML 版本）、已检查的其他候选（一行一个）、每类格式的文档转换方式、公文字体（已装 m/n、缺哪些及本机预览用什么替代、检测方式）、anydoc（可选）、git；就绪的行前绿点、缺的红点。有 `install_hint` 时下方一个框原样显示指引，右上「复制安装命令」把指引里能直接粘进终端的命令（`hintCommands`：以 `python3 / py / uv / brew / sudo / xcode-select` 开头、到中文括号或句读为止）逐行复制到剪贴板；没有可复制的命令（如只缺字体）时按钮置灰。「重新检查」再调一次 `env.info`。只读：页面不安装、不改任何东西。工作台里的设置抽屉不含本分区（抽屉复用的五个分区顺序不变）。
+
+## 纯 Node Word 出件、跨平台字体预览与内置 PDF/.doc 解析（#64）
+
+- **纯 Node 出件底座**：`export.docx` 与 `export.notes` 改为纯 Node 执行（`src/server/docx-gen.mjs`、`docx-verify.mjs`、`notes.mjs`、`export-layout.mjs`、`fonts.mjs`、`zip-util.mjs`），不再依赖 `python3`、`python-docx`、`PyYAML`；固定 ZIP 时间戳 `1980-01-01 00:00:00`，同稿同配置产物逐字节一致；非预览正式件的 `verifyDocx` 仍独立读取落盘 `.docx` 与 `layout.yaml`，保持与生成阶段相互独立。原 `scripts/export/*.py` 与 `tests/export/` 保留作参考实现与双向对拍基线。
+- **本机预览版开关（契约增量，向后兼容）**：
+  - `exportDocxInput` 新增可选字段 `preview_fonts`（boolean，默认 `false`）：为 `true` 时按 `layout.yaml` 的 `font_fallback` 将本机缺失公文字体替换为本机已装替代字体，输出 `out/<标题>-本机预览.docx` 与 `out/校验-本机预览.json`（不覆盖正式件与正式 `out/校验.json`）；省略或 `false` 仍出正式件（保留国标规定字体名，校验写 `out/校验.json`）。
+  - `exportResult`（及 `taskState.export`）新增可选字段 `preview_fonts`（boolean）与 `font_substitutions`（`[{from, to}]`，最多 20 条，正式件省略）。旧前端忽略即可，无破坏性变化。
+- **内置纯 JS PDF 与 `.doc` 抽取**：`convertToMarkdown` 对 `.pdf`（基于 `unpdf` 打包进 `dist/server.mjs` + `/ActualText` 补齐）与 `.doc`（纯 JS OLE2/CFB + MS-DOC FIB/PieceTable）提供内置兜底解析；本机装有外部 CLI（`anydoc`/`pdftotext`/`textutil` 等）时仍优先作可选增强，无任何外部工具时零依赖独立可用。纯扫描件或加密文件返回清晰中文提示。
+- **`env.info` 与运行环境面板更新**：
+  - `envInfo` 新增可选对象 `export_engine {ok, mode, layout_ok}`，默认报告「内置纯 Node（无需安装 Python）」；`fonts` 改为纯 Node 跨平台字体扫描（无需 Python / 不强依赖 `fc-list`）；`converters` 中 `.pdf`/`.doc` 恒为 `ok: true`；`python3` / `python_docx` / `anydoc` 未装时标为可选增强、不再产生误导阻断警告。
+  - `src/client/settings-env.mjs` 与 `src/client/onboarding.mjs` 优先读取 `export_engine`，缺公文字体标非阻塞 `warn`（琥珀色圆点），不将缺失可选 Python 标为 `bad`。
+
+## 范文与数据源零门槛接入（#65）
+
+- **`preset.sample_read`（`presetSampleRef` → `presetSampleReadOutput`）**：只读读取文体预设中单篇已登记范文的 Markdown 正文与程序统计（不初始化仓库、不写提交）。`path` 须为 `samples/<文件名>.md`，拒绝 `..`、隐藏名、空字节、未登记路径及指向 `samples/` 外的符号链接；正文超过 `100000` 字符时截断并置 `truncated: true`，`chars` 返回原文总字符数。
+- **`preset.sample_remove`（`presetSampleRef` → `presetSampleRemoveOutput`）**：在仓库写锁内按 `preset.yaml` 现值校验并删除单篇已登记范文，同步移除 `.md`、`.stats.json` 与未被其他条目引用的关联原件（悬空缺失条目也允许清理；删除不跟随符号链接），保留 `preset.yaml` 注释与未管理键，基于剩余范文重算 `style.measured`（删空归 `{}`），做一次只含 `presets/<id>` 的 Git 提交；若 Git 提交失败则恢复暂移文件与原 `preset.yaml` 并复位索引。`sample.from_doc` 对未定稿草稿拒 `not_frozen` 的既有契约不变。
+- **`source.browse_dirs`（`sourceBrowseDirsInput` → `sourceBrowseDirsOutput`）**：只读浏览本机可见子文件夹与浅层匹配文档数预览（`path` 省略或留空时默认用户主目录；`include` 省略按 `COMMON_DOC_INCLUDES` 统计；`limit` 范围 1–200，默认 100）。拒绝空字节、相对路径、含 `..` 路径段、符号链接目录穿透及宿主基础祖先路径之下的隐藏目录 / `node_modules`；子目录枚举跳过 `.` 开头、`node_modules` 与符号链接，并用 `realpath` 复核归属；当前目录与子目录直接文件计数分别带 500 / 200 扫描上限（超限置 `doc_capped: true`）；`shortcuts` 仅返回本机真实存在且非符号链接的常用目录（主目录、文稿、桌面、下载）。
+- **出厂本地文件库默认格式**：`defaultSources()` 中 `id: 'local'` 的默认 `include` 改为 `[...COMMON_DOC_INCLUDES]`，开箱即覆盖 Word / Excel / PPT / PDF / `.doc` / ODT / RTF / TXT / CSV / Markdown。`DEFAULT_INCLUDE = ['**/*.md']` 以及 `normalizeSources()` 对老仓库 `sources.yaml` 省略 `include` 时的向后兼容行为不变。
+- **前端体验升级（不改现有 RPC 语义）**：
+  - `src/client/settings-presets.mjs`：范文行接入只读预览浮层与二次确认删除；新增「上传范文建文体」；范文入库后给出「立即提取写法」引导条（无可用模型时展示明确中文引导）；提取差异表新增「一键并入并保存」（仍由人审阅后点击触发，保留「并入草稿」微调路径；`extract()` 本身不自动保存）。
+  - `src/client/settings-sources.mjs`：本地文件库增加「浏览文件夹」弹窗（原路径打不开时自动回退主目录并提示；空停用卡片选入首个目录后自动勾选启用）；新加及未保存卡片直接提供「保存并测试」「保存并重建索引」（先校验并保存，失败阻断不发测试/重建）；为 Dify / RAGFlow / FastGPT / 通用 REST / WeKnora MCP / 通用 MCP 增加「参数去哪找？」折叠指引，并将 401/403/404/429/3xx/5xx/超时/连接拒绝/域名解析失败/证书/非协议响应等错误附中文排查建议（前端同步兜底脱敏未保存密钥与常见令牌前缀）。
+  - `src/client/onboarding.mjs` 与 `src/client/index.mjs`：第 1 步增设「上传范文建文体」直达入口（经 `extraActions` 挂入 `.gd-guide-acts`，保持 `guideSteps()[0].actions` 仅含 `guide-new` 兼容既有约定）、第 2 步同步展示 `#64` 全格式内置解析就绪状态、第 3 步增设「接入本地办公文件夹」直达入口，由 `openSection(role, opts)` 滚到对应设置分区并聚焦目标控件。
+
+## 界面颜值与写作交互升级（#66）
+
+本卡为纯前端交互与视觉升级，**不新增或修改任何 RPC、工具、持久化仓库文件格式及 `contracts/plugin.json` 契约**，不改动 ProseMirror 内部节点与服务端代码。
+
+- **实时字数与公文页数统计（`src/client/docstats.mjs`，纯函数）**：
+  - 基准常量：`CHARS_PER_LINE = 28`、`LINES_PER_PAGE = 22`、`CHARS_PER_PAGE = 616`（28 × 22）、`CHARS_PER_MIN = 350`（字/分钟）。
+  - 导出函数：`stripMarkdown(text)`（剥离注释、图片、链接地址、围栏/分隔行与行内格式符号，避免路径与语法符虚增字数）、`countDocStats(markdown)`（返回 `{ chars, cjk, words, paragraphs, headings, lines, pages, minutes, empty }`）、`formatStatsText(stats)`（空稿返回「0 字 · 0 段 · 空白稿」，非空返回「`X 字 · Y 段 · 约 Z 页 · 读约 M 分钟`」）、`formatStatsTitle(stats)`（悬停明细含汉字数、标题数、正文段数、估算行数与审读时长）。
+  - 段数口径：按空行分块并跳过 Markdown 标题行（`#`–`######`），与服务端 `src/server/text.mjs` 的 `paragraphs()` 及 `[n]` 段号共用同一口径；正文行折行按每自然行加段首 2 字缩进计算，一级标题按每行 18 字并加 1 空行估算。
+  - 页面接线（`src/client/index.mjs`）：挂载于稿纸底部状态栏 `[data-role="paper-foot"]`（`[data-role="doc-stats"]`）；未开稿空态时隐藏底栏，编辑输入按 `STATS_DEBOUNCE_MS = 100` 防抖刷新；定稿与归档稿在底栏右侧 `[data-role="readonly-badge"]` 分别显示「只读 · 已定稿」「只读 · 已归档」。
+- **公文快捷写作指令（`src/client/prompts.mjs`，纯函数）**：
+  - `PRESET_PROMPTS` 与出厂内置五文种（`qing-shi`、`bao-gao`、`tong-zhi`、`han`、`ji-yao`）对齐，自定义文体生成对应「起草`<文体名>`初稿」，空白文体回退通用公文初稿指令。
+  - `quickPrompts({ stage, preset, presetName, empty, surface })`（`surface` 取 `'greet' | 'bar'`）按阶段（`draft` 空稿 / `draft` 有正文 / `verify` / `polish` / `frozen` & `archived`）返回 4 条推荐指令；核实类指令仅要求输出问题清单与出处（不改稿，守 R2），定稿 / 归档类指令仅基于定稿提炼总结（不改冻结正文，守 R5）。
+  - `applyPromptText(current, prompt)` 返回 `{ value, appended, changed }`：输入框为空直接填入，已有草稿则在末尾换行追加而不覆盖，末尾已含同一指令时保持幂等。
+  - 页面接线：同步渲染在对话空态欢迎区 `.gd-greet-prompts`（未开稿时隐藏）与输入区上方胶囊条 `.gd-prompt-bar`（按钮 `data-act="quick-prompt"`）；点击仅写入输入框、触发草稿持久化并将光标聚焦到末尾，**绝不自动发送**；未开稿、助手运行中或 `input.disabled` 时禁用。
+- **左栏折叠与专注写作模式（`src/client/index.mjs`）**：
+  - 左栏折叠偏好仅存本机浏览器 `localStorage` 键 `gongwen-desk:left-collapsed`（`'1'` / `'0'`，存储不可用时静默回退 `false`），对应根容器类名 `.left-hidden`。入口包括左栏顶部 `[data-act="toggle-left"]`（「收起侧栏」）、折叠后稿纸列常驻左边缘 `[data-act="expand-left"]`（「展开侧栏」）、底栏 `[data-act="foot-expand-left"]`（「侧栏」）以及快捷键 `⌘\` / `Ctrl+\`。
+  - 专注模式（`state.focusMode`，页面内存态、不持久化，类名 `.focus-mode`）经底栏 `[data-act="toggle-focus"]`（「专注」/「退出专注」，同步 `aria-pressed`）或快捷键 `⌘⇧\` / `Ctrl+Shift+\` 切换。进入时记录 `state.focusPrev = { leftHidden, panelOpen }` 并以 `persist: false` 收起左右两栏（不覆盖左栏持久化偏好）；退出时按快照还原（若进入前双栏均已收起则恢复左栏及宽屏下右栏）；专注期间手动展开左栏或对话面板会立即退出专注并清空快照。
+  - 每次栏位切换后经 `requestAnimationFrame` 调用 `state.anno?.relayout?.()` 重排页边距批注。全局快捷键 `⌘\` / `⌘⇧\` 忽略 `altKey`、`e.isComposing`、设置抽屉打开状态及 `.gd-modal-mask` 模态弹窗，不改动既有的 `⌘S` 与 `Esc` 行为。
+- **视觉系统与既有布局守卫（`src/client/styles.css`、`src/client/ui/icons.mjs`）**：
+  - 统一精修浅色与深色双主题视觉变量（响应系统 `prefers-color-scheme: dark` 与宿主主题桥接），新增 `sidebar`、`focus`、`unfocus` 图标。
+  - 保持 `.gd-toolbar` 三组子控件结构、`role="toolbar"`（共 2 处）与 `#50` 窄屏 CSS 锁定规则不变，不在顶栏增塞侧栏/专注按钮。
+- **`#65` 数据源提示三处细修（`src/client/settings-sources.mjs`）**：
+  - 通用 HTTP 模板 `SOURCE_PARAM_GUIDE.custom` 的密钥位置说明修正为指向**下方**「API Key」输入框；
+  - 目录浏览弹窗摘要 `[data-role="dir-summary"]` 补充「如需使用隐藏目录或符号链接，请在根目录文本框手动输入路径」；
+  - 「保存并测试」「保存并重建索引」按钮文案、`title` 及新卡 / 选定目录反馈均明确告知会**一并保存当前页面全部数据源的修改**。

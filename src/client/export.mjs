@@ -14,9 +14,14 @@ export function exportBlocked(doc, { exporting = false } = {}) {
 }
 
 /** 导出按钮的悬停提示。 */
-export function exportTitle(doc, opts) {
+export function exportTitle(doc, opts = {}) {
   const why = exportBlocked(doc, opts)
   if (why) return why
+  if (opts?.previewFonts) {
+    return isFrozen(doc.meta.stage)
+      ? '本机预览版：按 font_fallback 用本机已有字体替代缺失公文字体导出 Word（仅供本机看效果，非正式件）'
+      : '本机预览版（过程稿）：按 font_fallback 用本机已有字体替代缺失公文字体导出 Word（仅供本机看效果，非正式件）'
+  }
   return isFrozen(doc.meta.stage)
     ? '按统一公文版式导出 Word（.docx），同时做 XML 校验并生成写作说明，存入稿件 out/ 并下载'
     : '当前稿尚未定稿，导出为过程稿：按统一公文版式出 Word，存入稿件 out/ 并下载'
@@ -26,8 +31,9 @@ export function exportTitle(doc, opts) {
  * 发起出件并等它结束。`ctx.rpc.call` 为宿主 RPC；`sleep` 与 `isDisposed` 可注入（单测）。
  * 返回 task.get 的 export 结果；失败抛出服务端原话。
  */
-export async function runExport(ctx, id, { sleep = ms => new Promise(r => setTimeout(r, ms)), isDisposed = () => false, onStart } = {}) {
-  const start = await ctx.rpc.call('export.docx', { id })
+export async function runExport(ctx, id, { previewFonts = false, sleep = ms => new Promise(r => setTimeout(r, ms)), isDisposed = () => false, onStart } = {}) {
+  const payload = previewFonts ? { id, preview_fonts: true } : { id }
+  const start = await ctx.rpc.call('export.docx', payload)
   onStart?.(start)
   for (let i = 0; i < EXPORT_MAX_POLLS; i++) {
     if (isDisposed()) return null
@@ -46,12 +52,19 @@ export async function runExport(ctx, id, { sleep = ms => new Promise(r => setTim
 /** 结果摘要：一行标题 + 若干行明细，界面与通知共用。 */
 export function exportSummary(res) {
   const v = res.verify
-  const head = `已导出到 ${res.file}${res.draft ? '（过程稿，尚未定稿）' : ''}`
+  const preview = Boolean(res.preview_fonts)
+  const head = `${preview ? '已导出本机预览版到' : '已导出到'} ${res.file}${res.draft ? '（过程稿，尚未定稿）' : ''}`
   const lines = [
     `XML 校验 PASS ${v.pass} / WARN ${v.warn} / FAIL ${v.fail}`,
     `写作说明：${res.notes}`,
   ]
   if (v.chars) lines.push(`字符数（去空白）：原稿 ${v.chars.md}，Word ${v.chars.docx}`)
+  if (preview) {
+    const subs = Array.isArray(res.font_substitutions) ? res.font_substitutions : []
+    lines.push(subs.length
+      ? `本机预览字体替换（非正式件）：${subs.map(s => `${s.from} → ${s.to}`).join('、')}`
+      : '本机预览版：版式字体均已安装，未做替换（仅供本机看效果）')
+  }
   if (!res.downloadable) lines.push(`文件超过浏览器下载上限，请到稿件目录取件：${res.path}`)
   // #58 缺公文字体时脚本另给一行「【字体指引】」（正式件仍写国标字体名 + 怎么装）：原样放进结果条
   const fontHint = (res.warnings || []).find(w => w.startsWith('【字体指引】'))

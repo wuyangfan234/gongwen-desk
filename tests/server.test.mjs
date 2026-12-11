@@ -140,12 +140,17 @@ test('tool errors are explicit ToolResults, never fake success', async () => {
   } finally { await s.done() }
 })
 
+const waitTask = async (s, task, ms = 5000) => {
+  let state
+  for (const end = Date.now() + ms; Date.now() < end;) { state = await s.call('task.get', { task }); if (state.state !== 'running') break; await new Promise(r => setTimeout(r, 20)) }
+  return state
+}
+
 test('markdown import task finishes and creates a draft', async () => {
   const s = await setup()
   try {
     const { task } = await s.call('doc.import_file', { preset: 'blank', name: '旧稿.md', data_base64: Buffer.from('# 旧稿\n\n正文。\n').toString('base64') })
-    let state
-    for (let i = 0; i < 50; i++) { state = await s.call('task.get', { task }); if (state.state !== 'running') break; await new Promise(r => setTimeout(r, 20)) }
+    const state = await waitTask(s, task)
     assert.equal(state.state, 'done', state.error)
     const doc = await s.call('doc.get', { id: state.doc_id })
     assert.equal(doc.body, '# 旧稿\n\n正文。\n')
@@ -161,12 +166,6 @@ test('chat.prepare fails loudly when the host returns no session id', async () =
     assert.match(chatInstructions({ id: 'x', title: 't', stage: 'draft', brief: '' }), /propose_changes/)
   } finally { await s.done() }
 })
-
-const waitTask = async (s, task, ms = 5000) => {
-  let state
-  for (const end = Date.now() + ms; Date.now() < end;) { state = await s.call('task.get', { task }); if (state.state !== 'running') break; await new Promise(r => setTimeout(r, 20)) }
-  return state
-}
 
 test('change.decide emits reason=reject for rejections and reason=accept for acceptances', async () => {
   const s = await setup()

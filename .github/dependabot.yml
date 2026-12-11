@@ -1,0 +1,46 @@
+# 依赖更新提醒：每周一次，只开 PR，不自动合并。
+# npm 依赖升级后须本地 npm run build 并把重建的 dist/ 一起提交（CI 会检查 dist 与源码一致）。
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(gongwen-desk)
+    ignore:
+      # 随仓库提供的本地 SDK（file:./sdk），随宿主升级手动同步
+      - dependency-name: '@ekko-studio/plugin-sdk'
+    groups:
+      # 编辑器相关（会进 dist/client.mjs）
+      editor:
+        patterns:
+          - '@milkdown/*'
+      # 构建与解析工具：小版本与补丁合成一个 PR
+      build-tools:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - '@milkdown/*'
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(gongwen-desk)
+    groups:
+      actions:
+        patterns:
+          - '*'

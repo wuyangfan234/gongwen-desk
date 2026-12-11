@@ -1,27 +1,37 @@
-// #58 设置页「运行环境」：读 env.info，显示实际探测到的导出 Python、各格式文档转换走什么、本机公文字体，
-// 缺东西时给按平台写好的中文安装指引与「复制安装命令」按钮。只读：不安装、不改任何东西。
+// #58/#64 设置页「运行环境」：读 env.info，显示内置纯 Node Word 出件引擎、各格式文档转换（含内置 PDF/.doc）、
+// 纯 Node 本机公文字体检测，以及可选的 Python / anydoc 增强工具。只读：不安装、不改任何东西。
 
-/** env.info → 表格行 [[名称, 内容, 状态]]；状态 ok / bad / ''（不标色）。纯函数，便于单测。 */
+/** env.info → 表格行 [[名称, 内容, 状态]]；状态 ok / warn / bad / ''（不标色）。纯函数，便于单测。 */
 export function envRows(env) {
+  const eng = env.export_engine
   const py = env.export_python
   const rows = [['稿件仓库', env.root, ''], ['Node', env.node, ''], ['node:sqlite', env.sqlite, /^ok:/.test(env.sqlite) ? 'ok' : 'bad']]
-  if (py) {
-    rows.push(['导出 Word 用的 Python', py.ok ? `${py.path}（Python ${py.version}，来源：${py.source}；python-docx ${py.docx}，PyYAML ${py.yaml}）` : '没有可用的 Python（需要 3.9 及以上，并装有 python-docx 与 PyYAML）', py.ok ? 'ok' : 'bad'])
-    const others = (py.candidates || []).filter(c => !(py.ok && c.path === py.path))
-    if (others.length) rows.push(['已检查的其他候选', others.map(c => `${c.path}（${c.source}）：${c.note}`).join('\n'), ''])
-  } else {
-    rows.push(['python3', env.python3, ''], ['python-docx', env.python_docx, ''])
+  if (eng) {
+    rows.push(['Word 出件引擎', eng.ok ? eng.mode : `不可用（${eng.mode || '缺少 layout.yaml'}）`, eng.ok ? 'ok' : 'bad'])
   }
   for (const c of env.converters || []) rows.push([`文档转换 ${c.formats}`, c.ok ? c.via : '不可用（见下方指引）', c.ok ? 'ok' : 'bad'])
   const f = env.fonts
   if (f) {
-    if (!f.checked) rows.push(['公文字体', f.note || '未检查', 'bad'])
+    if (!f.checked) rows.push(['公文字体', f.note || '未检查', 'warn'])
     else {
       const miss = (f.missing || []).map(m => m.preview ? `${m.name}（本机预览用 ${m.preview}）` : `${m.name}（无可用替代）`)
-      rows.push(['公文字体', `已装 ${(f.installed || []).length}/${(f.installed || []).length + (f.missing || []).length}${(f.installed || []).length ? `：${f.installed.join('、')}` : ''}${miss.length ? `；缺：${miss.join('、')}` : ''}（检测方式：${f.method}）`, miss.length ? 'bad' : 'ok'])
+      rows.push(['公文字体', `已装 ${(f.installed || []).length}/${(f.installed || []).length + (f.missing || []).length}${(f.installed || []).length ? `：${f.installed.join('、')}` : ''}${miss.length ? `；缺：${miss.join('、')}` : ''}（检测方式：${f.method}）`, miss.length ? 'warn' : 'ok'])
     }
   }
-  rows.push(['anydoc（可选）', String(env.anydoc || '').replace(/^error:/, ''), ''], ['git', env.git, /^git version/.test(env.git) ? 'ok' : 'bad'])
+  if (py) {
+    rows.push([
+      'Python（可选增强）',
+      py.ok
+        ? `${py.path}（Python ${py.version}，来源：${py.source}；python-docx ${py.docx}，PyYAML ${py.yaml}）`
+        : '未安装（可选：已内置纯 Node 出件引擎，不影响导出 Word）',
+      py.ok ? 'ok' : '',
+    ])
+    const others = (py.candidates || []).filter(c => !(py.ok && c.path === py.path))
+    if (others.length) rows.push(['已检查的其他 Python 候选', others.map(c => `${c.path}（${c.source}）：${c.note}`).join('\n'), ''])
+  } else if (!eng) {
+    rows.push(['python3', env.python3, ''], ['python-docx', env.python_docx, ''])
+  }
+  rows.push(['anydoc（可选增强）', String(env.anydoc || '').replace(/^error:/, ''), ''], ['git', env.git, /^git version/.test(env.git) ? 'ok' : 'bad'])
   return rows
 }
 
@@ -51,8 +61,9 @@ export async function mountEnv(box, ctx, { h, errText }) {
         const copy = h('button', { type: 'button', class: 'gd-btn small', 'data-act': 'env-copy', disabled: !cmds.length, title: cmds.length ? `把下面指引里的 ${cmds.length} 条命令复制到剪贴板（一行一条，任选一种装法运行即可）` : '这里没有可以直接在终端运行的命令', onclick: async () => {
           try { await navigator.clipboard.writeText(cmds.join('\n')); ctx.ui?.notify?.('已复制安装命令，粘到终端运行后点「重新检查」', 'info') } catch { ctx.ui?.notify?.('浏览器不让插件写剪贴板：请在下面的指引里手工选取复制', 'error') }
         } }, '复制安装命令')
-        kids.push(h('div', { class: 'gd-env-hint', 'data-role': 'env-hint' }, h('div', { class: 'gd-row' }, h('strong', { text: '要补装的东西' }), copy), h('pre', { class: 'gd-env-pre', text: env.install_hint })))
-      } else kids.push(h('p', { class: 'gd-hint', 'data-role': 'env-all-ok', text: '导出 Word、文档转换与公文字体都已就绪。' }))
+        const hintTitle = env.export_engine?.ok === false ? '要补装的东西' : '可选说明（不阻塞使用）'
+        kids.push(h('div', { class: 'gd-env-hint', 'data-role': 'env-hint' }, h('div', { class: 'gd-row' }, h('strong', { text: hintTitle }), copy), h('pre', { class: 'gd-env-pre', text: env.install_hint })))
+      } else kids.push(h('p', { class: 'gd-hint', 'data-role': 'env-all-ok', text: '内置 Word 出件、文档转换（含 PDF/.doc）与公文字体都已就绪。' }))
       body.replaceChildren(...kids)
       return env
     } catch (e) {

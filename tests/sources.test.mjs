@@ -92,7 +92,7 @@ async function filesContaining(root, needle) {
   return out
 }
 // #57 出厂的本地文件库与 MCP 知识库不启用：这里模拟「用户填好根目录 / 端点并打开启用」。
-const rowsWith = (folder, url = 'https://zzk.example/mcp/ep-1') => defaultSources().map(s => (s.id === 'local' ? { ...s, enabled: true, roots: [folder] } : s.id === 'zzk' ? { ...s, enabled: true, url } : s))
+const rowsWith = (folder, url = 'https://zzk.example/mcp/ep-1') => defaultSources().map(s => (s.id === 'local' ? { ...s, enabled: true, roots: [folder], include: ['**/*.md'] } : s.id === 'zzk' ? { ...s, enabled: true, url } : s))
 
 // =====================================================================
 // sources-core
@@ -590,7 +590,7 @@ test('contract: the contextItem shape is identical in contextItem, chatPrepareOu
   assert.deepEqual(strip(m.chatPrepareOutput.properties.context_items.items), strip(m.contextItem))
   assert.deepEqual(strip(m.contextPreviewOutput.properties.items.items), strip(m.contextItem))
   assert.ok(m.contextItem.properties.entries && m.contextItem.properties.status)
-  assert.deepEqual(Object.keys(contract.rpc).filter(k => k.startsWith('source.')).sort(), ['source.exclude', 'source.list', 'source.mcp_discover', 'source.reindex', 'source.save', 'source.test']) // #26 加了 source.exclude；#59 加了 source.mcp_discover
+  assert.deepEqual(Object.keys(contract.rpc).filter(k => k.startsWith('source.')).sort(), ['source.browse_dirs', 'source.exclude', 'source.list', 'source.mcp_discover', 'source.reindex', 'source.save', 'source.test']) // #26 加了 source.exclude；#59 加了 source.mcp_discover；#65 加了 source.browse_dirs
 })
 
 

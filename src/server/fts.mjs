@@ -30,7 +30,7 @@ const RAW_TEXT_EXT = /\.(md|markdown)$/i
 /** #59 失败明细最多记几条（reindexResult.failures）。 */
 export const FAILURES_MAX = 20
 /** 遍历时跳过的目录：隐藏目录（.git、.venv、.obsidian…）与 node_modules。 */
-const SKIP_DIR = name => name.startsWith('.') || name === 'node_modules'
+export const SKIP_DIR = name => name.startsWith('.') || name === 'node_modules'
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 export function expandHome(p) {

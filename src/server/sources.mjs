@@ -7,17 +7,198 @@
 // - 索引：ctx.paths.dataDir/index/<数据源 ID>.sqlite（fts.mjs）。
 // - 稿件来源清单：docs/YYYY/MM/<id>/sources.yaml，起草/润色运行实际带入的条目按 type+path+locator 去重追加并提交。
 
-import { readFile, writeFile, rename, mkdir, readdir, stat, chmod } from 'node:fs/promises'
+import { readFile, writeFile, rename, mkdir, readdir, stat, lstat, realpath, chmod } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, dirname, parse, relative, isAbsolute, sep } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import YAML from 'yaml'
 import { DeskError } from './repo.mjs'
-import { normalizeSources, checkSourceRows, mergeRecords, SOURCES_FILE, RECORD_TYPE, TYPE_LABEL, MATERIAL_PICK, snippetAround, SNIPPET_MAX, extractTerms, excludeList, excludedBy, LIMITS, DEFAULT_INCLUDE, SEARCH_TYPES, EXCLUDE_TYPES, mcpFields, httpKbFields } from './sources-core.mjs'
+import { normalizeSources, checkSourceRows, mergeRecords, SOURCES_FILE, RECORD_TYPE, TYPE_LABEL, MATERIAL_PICK, snippetAround, SNIPPET_MAX, extractTerms, excludeList, excludedBy, globToRegExp, LIMITS, DEFAULT_INCLUDE, COMMON_DOC_INCLUDES, SEARCH_TYPES, EXCLUDE_TYPES, mcpFields, httpKbFields } from './sources-core.mjs'
+import { SKIP_DIR } from './fts.mjs'
 import { PREFETCH_TIMEOUT_MS } from './zzk.mjs'
 
 /** 起草前资料检索的总时限（含所有数据源）：超了的数据源标「检索超时」，不串行等每个数据源各自的超时。 */
 export const MATERIALS_DEADLINE_MS = 25000
 export const SOURCES_UNREADABLE = '本稿 sources.yaml 无法解析，本次未记录来源'
+/** #65 目录浏览默认/最大返回子目录条数，以及当前目录与子目录的浅层文档扫描上限（防阻塞宿主主线程）。 */
+export const BROWSE_DEFAULT_LIMIT = 100
+export const BROWSE_MAX_LIMIT = 200
+export const BROWSE_FILE_SCAN_CAP = 500
+export const BROWSE_SUB_SCAN_CAP = 200
+
+const SHORTCUT_DEFS = [
+  { label: '主目录', sub: '' },
+  { label: '文稿', sub: 'Documents' },
+  { label: '桌面', sub: 'Desktop' },
+  { label: '下载', sub: 'Downloads' },
+]
+function toDisplayPath(abs, homeAbs, homeReal) {
+  for (const base of [homeReal, homeAbs]) {
+    if (!base) continue
+    if (abs === base) return '~'
+    if (abs.startsWith(base + sep)) return `~/${abs.slice(base.length + 1).split(sep).join('/')}`
+  }
+  return abs
+}
+function ancestorSet(paths) {
+  const set = new Set()
+  for (const p of paths) {
+    if (!p) continue
+    let cur = resolve(p)
+    while (cur && !set.has(cur)) {
+      set.add(cur)
+      const up = dirname(cur)
+      if (up === cur) break
+      cur = up
+    }
+  }
+  return set
+}
+async function safeRealpath(p) {
+  try { return await realpath(p) } catch { return resolve(p) }
+}
+function isSubpath(base, target) {
+  const diff = relative(base, target)
+  return Boolean(diff) && !diff.startsWith('..') && !diff.split(sep).includes('..') && !isAbsolute(diff)
+}
+function mapFsError(error, fallback) {
+  const code = error?.code
+  if (code === 'ENOENT') return new DeskError('not_found', '文件夹不存在')
+  if (code === 'ENOTDIR') return new DeskError('invalid_input', '该路径不是文件夹')
+  if (code === 'EACCES' || code === 'EPERM') return new DeskError('forbidden', '没有权限读取该文件夹')
+  return new DeskError('unavailable', fallback)
+}
+async function countDirectDocs(dir, matchers, cap, { prefix = '', signal } = {}) {
+  let entries
+  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return { count: 0, capped: false } }
+  let scanned = 0
+  let count = 0
+  for (const e of entries) {
+    if (signal?.aborted) break
+    if (++scanned > cap) return { count, capped: true }
+    if (!e.isFile() || e.isSymbolicLink() || e.name.startsWith('.')) continue
+    if (matchers.some(re => re.test(e.name) || (prefix && re.test(`${prefix}/${e.name}`)))) count++
+  }
+  return { count, capped: false }
+}
+
+/**
+ * #65 只读浏览本机可见子文件夹与浅层匹配文档数预览。
+ * 安全约束：拒绝空字节、相对路径、含 .. 路径段、符号链接目录穿透，以及宿主基础路径之下的隐藏目录 / node_modules；
+ * 子目录列表过滤 . 开头、node_modules 与符号链接，并用 realpath 复核子目录归属；限制返回条数与单目录扫描数。
+ */
+export async function browseDirs(input = {}, { signal, home = homedir() } = {}) {
+  if (signal?.aborted) throw new DeskError('aborted', '目录读取已中止')
+  const raw = typeof input?.path === 'string' ? input.path.trim() : ''
+  if (raw.includes('\0')) throw new DeskError('invalid_input', '目录路径包含非法字符')
+  const homeAbs = resolve(home)
+  const homeReal = await safeRealpath(homeAbs)
+  const tmpAbs = resolve(tmpdir())
+  const tmpReal = await safeRealpath(tmpAbs)
+  let targetAbs = homeAbs
+  if (raw) {
+    const segs = raw.split(/[\\/]+/).filter(Boolean)
+    if (segs.includes('..')) throw new DeskError('invalid_input', '目录路径不能包含「..」')
+    if (raw === '~') targetAbs = homeAbs
+    else if (raw.startsWith('~/') || raw.startsWith('~\\')) targetAbs = resolve(homeAbs, raw.slice(2))
+    else if (isAbsolute(raw)) targetAbs = resolve(raw)
+    else throw new DeskError('invalid_input', '请提供绝对路径或以 ~/ 开头的目录路径')
+  }
+  const exempt = ancestorSet([homeAbs, homeReal, tmpAbs, tmpReal, ...(process.platform === 'darwin' ? ['/tmp', '/var'] : [])])
+  const rootPart = parse(targetAbs).root
+  const tailSegs = targetAbs.slice(rootPart.length).split(sep).filter(Boolean)
+  let cur = rootPart
+  for (const seg of tailSegs) {
+    if (signal?.aborted) throw new DeskError('aborted', '目录读取已中止')
+    cur = join(cur, seg)
+    const trustedAncestor = exempt.has(cur)
+    if (!trustedAncestor && SKIP_DIR(seg)) throw new DeskError('forbidden', '不支持浏览隐藏目录或 node_modules')
+    let lst
+    try { lst = await lstat(cur) } catch (error) { throw mapFsError(error, '无法读取该文件夹') }
+    if (!trustedAncestor && lst.isSymbolicLink()) throw new DeskError('invalid_input', '不支持浏览或穿过符号链接目录')
+  }
+  let targetStat
+  try { targetStat = await lstat(targetAbs) } catch (error) { throw mapFsError(error, '无法读取该文件夹') }
+  if (targetStat.isSymbolicLink() && !exempt.has(targetAbs)) throw new DeskError('invalid_input', '不支持浏览符号链接目录')
+  let realDir
+  try { realDir = await realpath(targetAbs) } catch (error) { throw mapFsError(error, '无法读取该文件夹') }
+  if ((raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) && realDir !== homeReal && !isSubpath(homeReal, realDir)) {
+    throw new DeskError('invalid_input', '目录路径超出主目录边界，已拒绝')
+  }
+  let realStat
+  try { realStat = await stat(realDir) } catch (error) { throw mapFsError(error, '无法读取该文件夹') }
+  if (!realStat.isDirectory()) throw new DeskError('invalid_input', '该路径不是文件夹')
+  let dirents
+  try { dirents = await readdir(realDir, { withFileTypes: true }) } catch (error) { throw mapFsError(error, '无法列出该文件夹内容') }
+
+  const rawInc = Array.isArray(input?.include) ? input.include.map(s => String(s || '').trim()).filter(Boolean).slice(0, LIMITS.include) : []
+  const matchers = (rawInc.length ? rawInc : COMMON_DOC_INCLUDES).map(globToRegExp)
+  const rawLimit = Number(input?.limit)
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, BROWSE_MAX_LIMIT) : BROWSE_DEFAULT_LIMIT
+
+  let docCount = 0
+  let docScanned = 0
+  let docCapped = false
+  const dirCandidates = []
+  for (const e of dirents) {
+    if (signal?.aborted) throw new DeskError('aborted', '目录读取已中止')
+    if (e.isSymbolicLink()) continue
+    if (e.isDirectory()) {
+      if (!SKIP_DIR(e.name)) dirCandidates.push(e.name)
+    } else if (e.isFile() && !e.name.startsWith('.')) {
+      if (++docScanned > BROWSE_FILE_SCAN_CAP) { docCapped = true; continue }
+      if (matchers.some(re => re.test(e.name))) docCount++
+    }
+  }
+  dirCandidates.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  const entries = []
+  let validDirs = 0
+  for (const name of dirCandidates) {
+    if (signal?.aborted) throw new DeskError('aborted', '目录读取已中止')
+    const child = join(realDir, name)
+    let childReal
+    try {
+      const lst = await lstat(child)
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue
+      childReal = await realpath(child)
+    } catch { continue }
+    if (!isSubpath(realDir, childReal)) continue
+    validDirs++
+    if (entries.length < limit) {
+      const sub = await countDirectDocs(childReal, matchers, BROWSE_SUB_SCAN_CAP, { prefix: name, signal })
+      entries.push({
+        name: name.slice(0, 260),
+        path: childReal,
+        display_path: toDisplayPath(childReal, homeAbs, homeReal),
+        doc_count: sub.count,
+        doc_capped: sub.capped,
+      })
+    }
+  }
+  const shortcuts = []
+  for (const s of SHORTCUT_DEFS) {
+    const p = s.sub ? join(homeReal, s.sub) : homeReal
+    try {
+      const lst = await lstat(p)
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue
+      const rp = await realpath(p)
+      if (rp !== homeReal && !isSubpath(homeReal, rp)) continue
+      shortcuts.push({ label: s.label, path: rp, display_path: toDisplayPath(rp, homeAbs, homeReal) })
+    } catch { /* skip missing or unreadable shortcut */ }
+  }
+  const parentDir = dirname(realDir)
+  return {
+    path: realDir,
+    display_path: toDisplayPath(realDir, homeAbs, homeReal),
+    parent: parentDir === realDir ? '' : parentDir,
+    doc_count: docCount,
+    doc_capped: docCapped,
+    entries,
+    total_dirs: validDirs,
+    truncated: validDirs > limit,
+    shortcuts,
+  }
+}
 
 /**
  * 给人看的错误：DeskError（插件自己拼好的中文）原样；其他异常（SQLite、文件系统等的英文原文）换成 fallback，

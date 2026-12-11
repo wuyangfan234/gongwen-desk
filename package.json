@@ -1,6 +1,6 @@
 {
   "name": "studio-plugin-gongwen-desk",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "description": "公文写作台：Markdown 正文从起稿到定稿的工作台（Hermes Web UI 插件）",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "@ekko-studio/plugin-sdk": "file:./sdk",
     "@milkdown/crepe": "7.23.1",
     "esbuild": "^0.25.0",
+    "unpdf": "^3.0.0",
     "yaml": "^2.6.0"
   }
 }

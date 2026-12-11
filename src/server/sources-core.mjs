@@ -80,7 +80,7 @@ const clip = (v, n) => str(v).slice(0, n)
 export function defaultSources() {
   return [
     { id: 'doc', type: 'folder-of-doc', name: '本稿资料', enabled: true },
-    { id: 'local', type: 'fts', name: '本地文件库', enabled: false, roots: DEFAULT_LOCAL_ROOT ? [DEFAULT_LOCAL_ROOT] : [], include: ['**/*.md'], exclude: [...DEFAULT_EXCLUDE.fts] },
+    { id: 'local', type: 'fts', name: '本地文件库', enabled: false, roots: DEFAULT_LOCAL_ROOT ? [DEFAULT_LOCAL_ROOT] : [], include: [...COMMON_DOC_INCLUDES], exclude: [...DEFAULT_EXCLUDE.fts] },
     { id: 'zzk', type: 'mcp', name: 'MCP 知识库', enabled: false, url: '', mode: 'hybrid', wiki: true, exclude: [...DEFAULT_EXCLUDE.mcp] },
     { id: 'sample', type: 'preset-samples', name: '范文', enabled: true },
     { id: 'web', type: 'host-tool', name: '联网', enabled: false },

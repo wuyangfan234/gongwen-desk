@@ -14,13 +14,10 @@ const { apply } = await import(entry)
 const ROOT = new URL('../', import.meta.url).pathname
 const SAMPLE_PNG = join(ROOT, 'scripts', 'export', 'sample', 'assets', 'chart.png')
 
-// #58 出件解释器自动探测：本机有任一可用 Python（≥3.9 且装有 python-docx、PyYAML）就跑真出件
-const { detectExportPython } = await import('../src/server/export.mjs')
-const hasDocx = (await detectExportPython({ fresh: true })).ok
-const skip = hasDocx ? false : '本机没有装好 python-docx 与 PyYAML 的 Python，跳过出件用例'
+// #64 起纯 Node 出件零 Python 依赖，全部出件 RPC 用例无条件运行（不再依赖本机 Python）
 
 /** Host model with call-scoped signal/lifecycle (#16): the call signal aborts the moment the RPC returns. */
-async function setup({ python } = {}) {
+async function setup({ python, beforeExport } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'gd-export-'))
   const rpc = new Map(), emitted = [], disposers = []
   const als = new AsyncLocalStorage()
@@ -30,7 +27,7 @@ async function setup({ python } = {}) {
     get lifecycle() { const sc = als.getStore(); return sc ? { add(fn) { sc.disposers.push(fn) } } : { add(fn) { disposers.push(fn) } } },
     extensions: { rpc: { register(name, fn) { rpc.set(name, fn) } }, tools: { register() {} } },
   }
-  apply(ctx, python ? { root, python } : { root })
+  apply(ctx, { root, ...(python ? { python } : {}), ...(beforeExport ? { beforeExport } : {}) })
   const run = { identity: { userId: 1 }, messages: { emit: (type, data) => emitted.push({ type, data }) }, host: { sessions: {} } }
   const call = async (name, input) => {
     const scope = { controller: new AbortController(), disposers: [] }
@@ -59,7 +56,7 @@ async function frozenDoc(s, body = BODY) {
   return s.call('doc.get', { id })
 }
 
-test('export.docx on a frozen draft: background task, out/ only, XML verify all PASS, download round-trips, deterministic', { skip }, async () => {
+test('export.docx on a frozen draft: background task, out/ only, XML verify all PASS, download round-trips, deterministic', async () => {
   const s = await setup()
   try {
     const before = await frozenDoc(s)
@@ -105,7 +102,7 @@ test('export.docx on a frozen draft: background task, out/ only, XML verify all 
   } finally { await s.done() }
 })
 
-test('export.docx on an unfrozen draft is allowed and marked 过程稿', { skip }, async () => {
+test('export.docx on an unfrozen draft is allowed and marked 过程稿', async () => {
   const s = await setup()
   try {
     const { id } = await s.call('doc.create', { title: '过程稿', preset: 'blank', start_mode: 'import', import_markdown: '# 标题\n\n正文第一段。\n', import_name: 'a.md' })
@@ -119,7 +116,7 @@ test('export.docx on an unfrozen draft is allowed and marked 过程稿', { skip 
   } finally { await s.done() }
 })
 
-test('export.docx refuses images outside the draft directory (absolute path, ../)', { skip }, async () => {
+test('export.docx refuses images outside the draft directory (absolute path, ../)', async () => {
   const s = await setup()
   try {
     const outside = join(s.root, 'secret.png')
@@ -137,7 +134,7 @@ test('export.docx refuses images outside the draft directory (absolute path, ../
   } finally { await s.done() }
 })
 
-test('export.docx: empty body and unknown preset fail with plain messages', { skip }, async () => {
+test('export.docx: empty body and unknown preset fail with plain messages', async () => {
   const s = await setup()
   try {
     const { id } = await s.call('doc.create', { title: '空稿', preset: 'blank', start_mode: 'brief', brief: 'x' })
@@ -171,7 +168,7 @@ test('export.download: only out/*.docx names, too_large above 1.3MB with the fol
   } finally { await s.done() }
 })
 
-test('export.notes writes out/写作说明.md for a frozen draft and commits only out/', { skip }, async () => {
+test('export.notes writes out/写作说明.md for a frozen draft and commits only out/', async () => {
   const s = await setup()
   try {
     const doc = await frozenDoc(s, '# 标题\n\n正文。\n')
@@ -186,27 +183,26 @@ test('export.notes writes out/写作说明.md for a frozen draft and commits onl
 })
 
 test('plugin dispose aborts a running export: the job hangs off the plugin signal, not the call', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'gd-slowpy-'))
-  const pidFile = join(dir, 'pid')
-  const python = join(dir, 'python3')
-  await writeFile(python, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`)
-  await chmod(python, 0o755)
-  const s = await setup({ python })
-  const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+  let entered, aborted = false
+  const ready = new Promise(r => { entered = r })
+  const beforeExport = ({ signal }) => new Promise(resolve => {
+    entered()
+    if (signal?.aborted) { aborted = true; return resolve() }
+    signal?.addEventListener('abort', () => { aborted = true; resolve() }, { once: true })
+  })
+  const s = await setup({ beforeExport })
   try {
     const { id } = await s.call('doc.create', { title: '慢', preset: 'blank', start_mode: 'import', import_markdown: '# 标题\n\n正文。\n', import_name: 'a.md' })
     const { task } = await s.call('export.docx', { id })
-    for (let i = 0; i < 250 && !existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 20))
-    const pid = Number((await readFile(pidFile, 'utf8')).trim())
-    await new Promise(r => setTimeout(r, 100))
+    await ready
+    await new Promise(r => setTimeout(r, 80))
     assert.equal((await s.call('task.get', { task })).state, 'running', 'still running after several RPC calls returned')
-    assert.equal(alive(pid), true)
+    assert.equal(aborted, false, 'plugin signal not aborted by RPC call return')
     const [hook] = [...s.disposers].reverse()
     await hook()
     const st = await s.call('task.get', { task })
     assert.deepEqual([st.state, st.error], ['failed', '出件已中止'])
-    await new Promise(r => setTimeout(r, 100))
-    assert.equal(alive(pid), false, 'python child killed')
+    assert.equal(aborted, true, 'plugin dispose aborted the export signal')
     assert.equal(s.emitted.some(e => e.type === 'task.done'), false)
-  } finally { await s.done(); await rm(dir, { recursive: true, force: true }) }
+  } finally { await s.done() }
 })
