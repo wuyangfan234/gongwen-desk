@@ -19,7 +19,7 @@
   "devDependencies": {
     "@ekko-studio/plugin-sdk": "file:./sdk",
     "@milkdown/crepe": "7.23.1",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "unpdf": "^3.0.0",
     "yaml": "^2.6.0"
   }
